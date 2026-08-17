@@ -48,3 +48,4 @@ _version.py
 
 # Ignore planning files
 *_plan.md
+.cache/
