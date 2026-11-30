@@ -1,0 +1,216 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<spirit:component xmlns:xilinx="http://www.xilinx.com" xmlns:spirit="http://www.spiritconsortium.org/XMLSchema/SPIRIT/1685-2009" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <spirit:vendor>user.org</spirit:vendor>
+  <spirit:library>user</spirit:library>
+  <spirit:name>pps_sync_ctrl</spirit:name>
+  <spirit:version>1.0</spirit:version>
+  <spirit:busInterfaces>
+    <spirit:busInterface>
+      <spirit:name>S00_AXI</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="interface" spirit:name="aximm" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="interface" spirit:name="aximm_rtl" spirit:version="1.0"/>
+      <spirit:slave><spirit:memoryMapRef spirit:memoryMapRef="S00_AXI"/></spirit:slave>
+      <spirit:portMaps>
+        <spirit:portMap><spirit:logicalPort><spirit:name>AWADDR</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_awaddr</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>AWPROT</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_awprot</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>AWVALID</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_awvalid</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>AWREADY</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_awready</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>WDATA</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_wdata</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>WSTRB</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_wstrb</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>WVALID</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_wvalid</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>WREADY</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_wready</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>BRESP</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_bresp</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>BVALID</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_bvalid</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>BREADY</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_bready</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>ARADDR</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_araddr</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>ARPROT</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_arprot</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>ARVALID</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_arvalid</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>ARREADY</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_arready</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>RDATA</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_rdata</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>RRESP</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_rresp</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>RVALID</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_rvalid</spirit:name></spirit:physicalPort></spirit:portMap>
+        <spirit:portMap><spirit:logicalPort><spirit:name>RREADY</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_rready</spirit:name></spirit:physicalPort></spirit:portMap>
+      </spirit:portMaps>
+      <spirit:parameters>
+        <spirit:parameter><spirit:name>WIZ_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.WIZ_DATA_WIDTH">32</spirit:value></spirit:parameter>
+        <spirit:parameter><spirit:name>WIZ_NUM_REG</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.WIZ_NUM_REG">9</spirit:value></spirit:parameter>
+        <spirit:parameter><spirit:name>SUPPORTS_NARROW_BURST</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.SUPPORTS_NARROW_BURST">0</spirit:value></spirit:parameter>
+      </spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>S00_AXI_RST</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>RST</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_aresetn</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>POLARITY</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.S00_AXI_RST.POLARITY">ACTIVE_LOW</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>S00_AXI_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>s00_axi_aclk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters>
+        <spirit:parameter><spirit:name>ASSOCIATED_BUSIF</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.S00_AXI_CLK.ASSOCIATED_BUSIF">S00_AXI</spirit:value></spirit:parameter>
+        <spirit:parameter><spirit:name>ASSOCIATED_RESET</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.S00_AXI_CLK.ASSOCIATED_RESET">s00_axi_aresetn</spirit:value></spirit:parameter>
+      </spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TIMING_RST</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>RST</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>timing_resetn</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>POLARITY</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TIMING_RST.POLARITY">ACTIVE_LOW</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TIMING_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>timing_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>ASSOCIATED_RESET</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TIMING_CLK.ASSOCIATED_RESET">timing_resetn</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE0_BASE_RST</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>RST</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile0_base_resetn</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>POLARITY</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TILE0_BASE_RST.POLARITY">ACTIVE_LOW</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE0_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile0_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>ASSOCIATED_RESET</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TILE0_CLK.ASSOCIATED_RESET">tile0_base_resetn</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE2_BASE_RST</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="reset_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>RST</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile2_base_resetn</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>POLARITY</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TILE2_BASE_RST.POLARITY">ACTIVE_LOW</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE2_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile2_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+      <spirit:parameters><spirit:parameter><spirit:name>ASSOCIATED_RESET</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TILE2_CLK.ASSOCIATED_RESET">tile2_base_resetn</spirit:value></spirit:parameter></spirit:parameters>
+    </spirit:busInterface>
+  </spirit:busInterfaces>
+  <spirit:memoryMaps>
+    <spirit:memoryMap>
+      <spirit:name>S00_AXI</spirit:name>
+      <spirit:addressBlock>
+        <spirit:name>reg0</spirit:name>
+        <spirit:displayName>PPS Controller Registers</spirit:displayName>
+        <spirit:baseAddress spirit:format="bitString" spirit:resolve="user" spirit:bitStringLength="32">0</spirit:baseAddress>
+        <spirit:range spirit:format="long" spirit:minimum="128" spirit:rangeType="long">128</spirit:range>
+        <spirit:width spirit:format="long">32</spirit:width>
+        <spirit:usage>register</spirit:usage>
+        <spirit:access>read-write</spirit:access>
+        <spirit:register><spirit:name>ID_VERSION</spirit:name><spirit:addressOffset>0</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>CONTROL</spirit:name><spirit:addressOffset>4</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+        <spirit:register><spirit:name>COMMAND</spirit:name><spirit:addressOffset>8</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>write-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>STATUS</spirit:name><spirit:addressOffset>12</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE0_STATUS</spirit:name><spirit:addressOffset>16</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE2_STATUS</spirit:name><spirit:addressOffset>20</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>ARM_GENERATION</spirit:name><spirit:addressOffset>24</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>PPS_SEQUENCE</spirit:name><spirit:addressOffset>28</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>ERROR_STATUS</spirit:name><spirit:addressOffset>32</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+      </spirit:addressBlock>
+    </spirit:memoryMap>
+  </spirit:memoryMaps>
+  <spirit:model>
+    <spirit:views>
+      <spirit:view><spirit:name>xilinx_verilogsynthesis</spirit:name><spirit:displayName>Synthesis</spirit:displayName><spirit:envIdentifier>:vivado.xilinx.com:synthesis</spirit:envIdentifier><spirit:language>verilog</spirit:language><spirit:modelName>pps_sync_ctrl_axi</spirit:modelName><spirit:fileSetRef><spirit:localName>xilinx_verilogsynthesis_view_fileset</spirit:localName></spirit:fileSetRef></spirit:view>
+      <spirit:view><spirit:name>xilinx_verilogbehavioralsimulation</spirit:name><spirit:displayName>Simulation</spirit:displayName><spirit:envIdentifier>:vivado.xilinx.com:simulation</spirit:envIdentifier><spirit:language>verilog</spirit:language><spirit:modelName>pps_sync_ctrl_axi</spirit:modelName><spirit:fileSetRef><spirit:localName>xilinx_verilogbehavioralsimulation_view_fileset</spirit:localName></spirit:fileSetRef></spirit:view>
+      <spirit:view><spirit:name>xilinx_xpgui</spirit:name><spirit:displayName>UI Layout</spirit:displayName><spirit:envIdentifier>:vivado.xilinx.com:xgui.ui</spirit:envIdentifier><spirit:fileSetRef><spirit:localName>xilinx_xpgui_view_fileset</spirit:localName></spirit:fileSetRef></spirit:view>
+    </spirit:views>
+    <spirit:ports>
+      <spirit:port><spirit:name>s00_axi_aclk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_aresetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_awaddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>6</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_awprot</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>2</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_awvalid</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_awready</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_wdata</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>31</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_wstrb</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>3</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_wvalid</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_wready</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_bresp</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>1</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_bvalid</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_bready</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_araddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>6</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_arprot</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>2</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_arvalid</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_arready</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_rdata</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>31</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_rresp</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>1</spirit:left><spirit:right>0</spirit:right></spirit:vector></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_rvalid</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_rready</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>timing_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>timing_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>pps_async</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_base_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_controlled_resetn</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_started</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_base_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_controlled_resetn</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+    </spirit:ports>
+    <spirit:modelParameters>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_DATA_WIDTH">32</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_ADDR_WIDTH">7</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>GENERATION_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.GENERATION_WIDTH">8</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>PPS_SEQUENCE_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.PPS_SEQUENCE_WIDTH">32</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>CDC_SYNC_STAGES</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.CDC_SYNC_STAGES">3</spirit:value></spirit:modelParameter>
+    </spirit:modelParameters>
+  </spirit:model>
+  <spirit:fileSets>
+    <spirit:fileSet>
+      <spirit:name>xilinx_verilogsynthesis_view_fileset</spirit:name>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_tile.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_axi.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+    </spirit:fileSet>
+    <spirit:fileSet>
+      <spirit:name>xilinx_verilogbehavioralsimulation_view_fileset</spirit:name>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_tile.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_axi.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+    </spirit:fileSet>
+    <spirit:fileSet>
+      <spirit:name>xilinx_xpgui_view_fileset</spirit:name>
+      <spirit:file><spirit:name>xgui/pps_sync_ctrl_v1_0.tcl</spirit:name><spirit:fileType>tclSource</spirit:fileType><spirit:userFileType>XGUI_VERSION_2</spirit:userFileType></spirit:file>
+    </spirit:fileSet>
+  </spirit:fileSets>
+  <spirit:description>AXI4-Lite controlled event-aligned PPS RFDC stream-start controller</spirit:description>
+  <spirit:parameters>
+    <spirit:parameter><spirit:name>Component_Name</spirit:name><spirit:value spirit:resolve="user" spirit:id="PARAM_VALUE.Component_Name" spirit:order="1">pps_sync_ctrl_v1_0</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>C_S00_AXI_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S00_AXI_DATA_WIDTH" spirit:order="2" spirit:minimum="32" spirit:maximum="32" spirit:rangeType="long">32</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S00_AXI_ADDR_WIDTH" spirit:order="3" spirit:minimum="7" spirit:maximum="7" spirit:rangeType="long">7</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>GENERATION_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.GENERATION_WIDTH" spirit:order="4" spirit:minimum="8" spirit:maximum="8" spirit:rangeType="long">8</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>PPS_SEQUENCE_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.PPS_SEQUENCE_WIDTH" spirit:order="5" spirit:minimum="32" spirit:maximum="32" spirit:rangeType="long">32</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>CDC_SYNC_STAGES</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.CDC_SYNC_STAGES" spirit:order="6" spirit:minimum="2" spirit:maximum="10" spirit:rangeType="long">3</spirit:value></spirit:parameter>
+  </spirit:parameters>
+  <spirit:vendorExtensions>
+    <xilinx:coreExtensions>
+      <xilinx:supportedFamilies>
+        <xilinx:family xilinx:lifeCycle="Pre-Production">zynquplus</xilinx:family>
+        <xilinx:family xilinx:lifeCycle="Pre-Production">rfsoc</xilinx:family>
+      </xilinx:supportedFamilies>
+      <xilinx:taxonomies><xilinx:taxonomy>AXI_Peripheral</xilinx:taxonomy></xilinx:taxonomies>
+      <xilinx:displayName>PPS RFDC Stream-Start Controller</xilinx:displayName>
+      <xilinx:coreRevision>1</xilinx:coreRevision>
+    </xilinx:coreExtensions>
+  </spirit:vendorExtensions>
+</spirit:component>

@@ -10,13 +10,15 @@ RELEASE_DIR := ../../../src/bitstream
 BITSTREAM := $(PROJECT_NAME).runs/impl_1/block_design_wrapper.bit
 HWH := $(PROJECT_NAME).gen/sources_1/bd/block_design/hw_handoff/block_design.hwh
 
-.PHONY: clean project build release help
+.PHONY: clean project build validate report-mtbf release help
 
 help:
 	@echo "Usage:"
 	@echo "  make clean    Remove generated Vivado project files and logs"
 	@echo "  make project  Clean and recreate the Vivado project"
 	@echo "  make build    Clean, recreate the Vivado project, then run synthesis/implementation/bitstream Tcl"
+	@echo "  make validate Run the Step 5.1 functional-reset connectivity and RTL validation gate"
+	@echo "  make report-mtbf Generate the Step 5 synchronizer MTBF report from impl_1"
 	@echo "  make release  Copy generated bitstream and handoff files into src/bitstream"
 
 clean:
@@ -35,6 +37,16 @@ build: project
 	@echo "Starting build process (synthesis, implementation, and bitstream generation)"
 	@$(VIVADO) $(VIVADO_FLAGS) -source build_design.tcl
 	@echo "Build process completed successfully"
+
+validate: $(PROJECT_NAME).xpr
+	@echo "Running Step 5.1 functional-reset connectivity and RTL validation"
+	@$(VIVADO) $(VIVADO_FLAGS) -source validate_and_elaborate.tcl
+	@echo "Step 5.1 validation completed successfully"
+
+report-mtbf: $(PROJECT_NAME).xpr
+	@echo "Generating Step 5 synchronizer MTBF report"
+	@$(VIVADO) $(VIVADO_FLAGS) -source report_synchronizer_mtbf.tcl
+	@echo "Step 5 synchronizer MTBF report completed successfully"
 
 release: $(BITSTREAM) $(HWH)
 	@echo "Copying generated bitstream and handoff files to $(RELEASE_DIR)"

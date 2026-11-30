@@ -1,0 +1,479 @@
+`timescale 1 ns / 1 ps
+`default_nettype none
+
+// Event-aligned PPS controller core. This module intentionally has no AXI4-
+// Lite interface; the register/control-plane wrapper is implementation Step 2.
+// arm_cmd, disarm_cmd, clear_error_mask, and bypass are synchronous to
+// timing_clk.
+module pps_sync_ctrl #(
+    parameter integer GENERATION_WIDTH = 8,
+    parameter integer PPS_SEQUENCE_WIDTH = 32,
+    parameter integer CDC_SYNC_STAGES = 3
+) (
+    input  wire                              timing_clk,
+    input  wire                              timing_resetn,
+    input  wire                              pps_async,
+
+    input  wire                              bypass,
+    input  wire                              arm_cmd,
+    input  wire                              disarm_cmd,
+    input  wire [2:0]                        clear_error_mask,
+    output wire                              cmd_ready,
+
+    input  wire                              tile0_clk,
+    input  wire                              tile0_base_resetn,
+    output wire                              tile0_controlled_resetn,
+    output wire                              tile0_armed,
+    output wire                              tile0_started,
+    output wire                              tile0_armed_timing,
+    output wire                              tile0_started_timing,
+    output wire [GENERATION_WIDTH-1:0]       tile0_arm_generation,
+    output wire [PPS_SEQUENCE_WIDTH-1:0]     tile0_accepted_pps_sequence,
+
+    input  wire                              tile2_clk,
+    input  wire                              tile2_base_resetn,
+    output wire                              tile2_controlled_resetn,
+    output wire                              tile2_armed,
+    output wire                              tile2_started,
+    output wire                              tile2_armed_timing,
+    output wire                              tile2_started_timing,
+    output wire [GENERATION_WIDTH-1:0]       tile2_arm_generation,
+    output wire [PPS_SEQUENCE_WIDTH-1:0]     tile2_accepted_pps_sequence,
+
+    output reg  [GENERATION_WIDTH-1:0]       arm_generation,
+    output reg  [PPS_SEQUENCE_WIDTH-1:0]     pps_sequence,
+    output reg  [PPS_SEQUENCE_WIDTH-1:0]     accepted_pps_sequence,
+    output wire                              arm_pending,
+    output wire                              both_armed,
+    output wire                              both_started,
+    output reg                               late_arm_error,
+    output reg                               invalid_command_error,
+    output wire                              generation_mismatch_error
+);
+
+    localparam [1:0] COMMAND_ARM = 2'b01;
+    localparam [1:0] COMMAND_DISARM = 2'b10;
+    localparam integer COMMAND_WIDTH = GENERATION_WIDTH + 2;
+    localparam integer EVENT_WIDTH = GENERATION_WIDTH + PPS_SEQUENCE_WIDTH;
+
+    localparam [1:0] TRANSFER_IDLE = 2'd0;
+    localparam [1:0] TRANSFER_ASSERT = 2'd1;
+    localparam [1:0] TRANSFER_RELEASE = 2'd2;
+
+    wire pps_synchronized;
+    reg pps_synchronized_d;
+    wire pps_rising = pps_synchronized && !pps_synchronized_d;
+
+    reg [1:0] command_state;
+    reg [COMMAND_WIDTH-1:0] command_payload;
+    reg command_send;
+    reg command_is_arm;
+    wire tile0_command_received;
+    wire tile2_command_received;
+    wire [COMMAND_WIDTH-1:0] tile0_command_payload;
+    wire [COMMAND_WIDTH-1:0] tile2_command_payload;
+    wire tile0_command_req;
+    wire tile2_command_req;
+    wire tile0_command_ack;
+    wire tile2_command_ack;
+
+    reg [1:0] event_state;
+    reg [EVENT_WIDTH-1:0] event_payload;
+    reg event_send;
+    wire tile0_event_received;
+    wire tile2_event_received;
+    wire [EVENT_WIDTH-1:0] tile0_event_payload;
+    wire [EVENT_WIDTH-1:0] tile2_event_payload;
+    wire tile0_event_req;
+    wire tile2_event_req;
+    wire tile0_event_ack;
+    wire tile2_event_ack;
+
+    reg arm_pending_reg;
+    reg both_arm_acknowledged;
+    reg arm_blocked;
+
+    wire controlled_enable_timing = timing_resetn && !bypass;
+    wire tile0_controlled_enable;
+    wire tile2_controlled_enable;
+    wire tile0_clear_errors;
+    wire tile2_clear_errors;
+    wire tile0_mismatch;
+    wire tile2_mismatch;
+    wire tile0_mismatch_timing;
+    wire tile2_mismatch_timing;
+
+    assign arm_pending = arm_pending_reg;
+    assign both_armed = both_arm_acknowledged &&
+                        tile0_armed_timing && tile2_armed_timing;
+    assign both_started = tile0_started_timing && tile2_started_timing;
+    assign generation_mismatch_error = tile0_mismatch_timing ||
+                                       tile2_mismatch_timing;
+    assign cmd_ready = (command_state == TRANSFER_IDLE) &&
+                       (event_state == TRANSFER_IDLE);
+
+    // PPS is asynchronous data. It is never used in a clock expression and
+    // src_clk is intentionally tied low because SRC_INPUT_REG is disabled.
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_INPUT_REG(0)
+    ) pps_level_cdc (
+        .src_clk(1'b0),
+        .src_in(pps_async),
+        .dest_clk(timing_clk),
+        .dest_out(pps_synchronized)
+    );
+
+    // Synchronize the inverse of bypass. XPM synchronizers initialize to zero,
+    // so startup and timing reset both resolve to the safe bypass state.
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_INPUT_REG(1)
+    ) tile0_mode_cdc (
+        .src_clk(timing_clk),
+        .src_in(controlled_enable_timing),
+        .dest_clk(tile0_clk),
+        .dest_out(tile0_controlled_enable)
+    );
+
+    xpm_cdc_single #(
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_INPUT_REG(1)
+    ) tile2_mode_cdc (
+        .src_clk(timing_clk),
+        .src_in(controlled_enable_timing),
+        .dest_clk(tile2_clk),
+        .dest_out(tile2_controlled_enable)
+    );
+
+    // Generation-mismatch clear is a timing-clock pulse, so unlike raw PPS it
+    // is a valid source for XPM pulse transfer into each tile domain.
+    xpm_cdc_pulse #(
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .REG_OUTPUT(1),
+        .RST_USED(1),
+        .SIM_ASSERT_CHK(0)
+    ) tile0_clear_errors_cdc (
+        .src_clk(timing_clk),
+        .src_pulse(clear_error_mask[1]),
+        .dest_clk(tile0_clk),
+        .src_rst(!timing_resetn),
+        .dest_rst(!tile0_base_resetn),
+        .dest_pulse(tile0_clear_errors)
+    );
+
+    xpm_cdc_pulse #(
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .REG_OUTPUT(1),
+        .RST_USED(1),
+        .SIM_ASSERT_CHK(0)
+    ) tile2_clear_errors_cdc (
+        .src_clk(timing_clk),
+        .src_pulse(clear_error_mask[1]),
+        .dest_clk(tile2_clk),
+        .src_rst(!timing_resetn),
+        .dest_rst(!tile2_base_resetn),
+        .dest_pulse(tile2_clear_errors)
+    );
+
+    // One command packet is held until both tile domains acknowledge it.
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(1),
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(CDC_SYNC_STAGES),
+        .WIDTH(COMMAND_WIDTH)
+    ) tile0_command_cdc (
+        .src_clk(timing_clk),
+        .src_in(command_payload),
+        .src_send(command_send),
+        .src_rcv(tile0_command_received),
+        .dest_clk(tile0_clk),
+        .dest_out(tile0_command_payload),
+        .dest_req(tile0_command_req),
+        .dest_ack(tile0_command_ack)
+    );
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(1),
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(CDC_SYNC_STAGES),
+        .WIDTH(COMMAND_WIDTH)
+    ) tile2_command_cdc (
+        .src_clk(timing_clk),
+        .src_in(command_payload),
+        .src_send(command_send),
+        .src_rcv(tile2_command_received),
+        .dest_clk(tile2_clk),
+        .dest_out(tile2_command_payload),
+        .dest_req(tile2_command_req),
+        .dest_ack(tile2_command_ack)
+    );
+
+    // The accepted PPS event and both generation fields cross as stable
+    // handshake bundles rather than as independently synchronized bits.
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(1),
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(CDC_SYNC_STAGES),
+        .WIDTH(EVENT_WIDTH)
+    ) tile0_event_cdc (
+        .src_clk(timing_clk),
+        .src_in(event_payload),
+        .src_send(event_send),
+        .src_rcv(tile0_event_received),
+        .dest_clk(tile0_clk),
+        .dest_out(tile0_event_payload),
+        .dest_req(tile0_event_req),
+        .dest_ack(tile0_event_ack)
+    );
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(1),
+        .DEST_SYNC_FF(CDC_SYNC_STAGES),
+        .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(CDC_SYNC_STAGES),
+        .WIDTH(EVENT_WIDTH)
+    ) tile2_event_cdc (
+        .src_clk(timing_clk),
+        .src_in(event_payload),
+        .src_send(event_send),
+        .src_rcv(tile2_event_received),
+        .dest_clk(tile2_clk),
+        .dest_out(tile2_event_payload),
+        .dest_req(tile2_event_req),
+        .dest_ack(tile2_event_ack)
+    );
+
+    pps_sync_ctrl_tile #(
+        .GENERATION_WIDTH(GENERATION_WIDTH),
+        .PPS_SEQUENCE_WIDTH(PPS_SEQUENCE_WIDTH)
+    ) tile0_controller (
+        .tile_clk(tile0_clk),
+        .tile_base_resetn(tile0_base_resetn),
+        .controlled_enable(tile0_controlled_enable),
+        .clear_errors(tile0_clear_errors),
+        .command_req(tile0_command_req),
+        .command_payload(tile0_command_payload),
+        .command_ack(tile0_command_ack),
+        .event_req(tile0_event_req),
+        .event_payload(tile0_event_payload),
+        .event_ack(tile0_event_ack),
+        .controlled_resetn(tile0_controlled_resetn),
+        .armed(tile0_armed),
+        .started(tile0_started),
+        .arm_generation(tile0_arm_generation),
+        .accepted_pps_sequence(tile0_accepted_pps_sequence),
+        .generation_mismatch_error(tile0_mismatch)
+    );
+
+    pps_sync_ctrl_tile #(
+        .GENERATION_WIDTH(GENERATION_WIDTH),
+        .PPS_SEQUENCE_WIDTH(PPS_SEQUENCE_WIDTH)
+    ) tile2_controller (
+        .tile_clk(tile2_clk),
+        .tile_base_resetn(tile2_base_resetn),
+        .controlled_enable(tile2_controlled_enable),
+        .clear_errors(tile2_clear_errors),
+        .command_req(tile2_command_req),
+        .command_payload(tile2_command_payload),
+        .command_ack(tile2_command_ack),
+        .event_req(tile2_event_req),
+        .event_payload(tile2_event_payload),
+        .event_ack(tile2_event_ack),
+        .controlled_resetn(tile2_controlled_resetn),
+        .armed(tile2_armed),
+        .started(tile2_started),
+        .arm_generation(tile2_arm_generation),
+        .accepted_pps_sequence(tile2_accepted_pps_sequence),
+        .generation_mismatch_error(tile2_mismatch)
+    );
+
+    // One-bit state returns to the timing domain. Multibit generation/sequence
+    // values remain in their owning domains until Step 2 supplies AXI-facing
+    // stable-bundle handshakes.
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile0_armed_cdc (
+        .src_clk(tile0_clk), .src_in(tile0_armed), .dest_clk(timing_clk),
+        .dest_out(tile0_armed_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile2_armed_cdc (
+        .src_clk(tile2_clk), .src_in(tile2_armed), .dest_clk(timing_clk),
+        .dest_out(tile2_armed_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile0_started_cdc (
+        .src_clk(tile0_clk), .src_in(tile0_started), .dest_clk(timing_clk),
+        .dest_out(tile0_started_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile2_started_cdc (
+        .src_clk(tile2_clk), .src_in(tile2_started), .dest_clk(timing_clk),
+        .dest_out(tile2_started_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile0_mismatch_cdc (
+        .src_clk(tile0_clk), .src_in(tile0_mismatch), .dest_clk(timing_clk),
+        .dest_out(tile0_mismatch_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(1)) tile2_mismatch_cdc (
+        .src_clk(tile2_clk), .src_in(tile2_mismatch), .dest_clk(timing_clk),
+        .dest_out(tile2_mismatch_timing));
+
+    always @(posedge timing_clk or negedge timing_resetn) begin
+        if (!timing_resetn) begin
+            pps_synchronized_d <= 1'b0;
+            pps_sequence <= {PPS_SEQUENCE_WIDTH{1'b0}};
+            accepted_pps_sequence <= {PPS_SEQUENCE_WIDTH{1'b0}};
+            arm_generation <= {GENERATION_WIDTH{1'b0}};
+            command_state <= TRANSFER_IDLE;
+            command_payload <= {COMMAND_WIDTH{1'b0}};
+            command_send <= 1'b0;
+            command_is_arm <= 1'b0;
+            event_state <= TRANSFER_IDLE;
+            event_payload <= {EVENT_WIDTH{1'b0}};
+            event_send <= 1'b0;
+            arm_pending_reg <= 1'b0;
+            both_arm_acknowledged <= 1'b0;
+            arm_blocked <= 1'b0;
+            late_arm_error <= 1'b0;
+            invalid_command_error <= 1'b0;
+        end else begin
+            pps_synchronized_d <= pps_synchronized;
+
+            if (clear_error_mask[0])
+                late_arm_error <= 1'b0;
+            if (clear_error_mask[2])
+                invalid_command_error <= 1'b0;
+
+            case (command_state)
+                TRANSFER_IDLE: begin
+                    command_send <= 1'b0;
+                    if (arm_cmd && !disarm_cmd && !bypass &&
+                        (event_state == TRANSFER_IDLE)) begin
+                        arm_generation <= arm_generation +
+                                          {{(GENERATION_WIDTH-1){1'b0}}, 1'b1};
+                        command_payload <= {
+                            COMMAND_ARM,
+                            arm_generation +
+                                {{(GENERATION_WIDTH-1){1'b0}}, 1'b1}
+                        };
+                        command_is_arm <= 1'b1;
+                        command_send <= 1'b1;
+                        command_state <= TRANSFER_ASSERT;
+                        arm_pending_reg <= 1'b1;
+                        both_arm_acknowledged <= 1'b0;
+                        arm_blocked <= 1'b0;
+                    end else if (disarm_cmd && !arm_cmd &&
+                                 (event_state == TRANSFER_IDLE)) begin
+                        command_payload <= {COMMAND_DISARM, arm_generation};
+                        command_is_arm <= 1'b0;
+                        command_send <= 1'b1;
+                        command_state <= TRANSFER_ASSERT;
+                        arm_pending_reg <= 1'b0;
+                        both_arm_acknowledged <= 1'b0;
+                        arm_blocked <= 1'b0;
+                    end else if (arm_cmd || disarm_cmd) begin
+                        invalid_command_error <= 1'b1;
+                    end
+                end
+                TRANSFER_ASSERT: begin
+                    command_send <= 1'b1;
+                    if (tile0_command_received && tile2_command_received) begin
+                        command_send <= 1'b0;
+                        command_state <= TRANSFER_RELEASE;
+                        if (command_is_arm)
+                            both_arm_acknowledged <= 1'b1;
+                    end
+                end
+                TRANSFER_RELEASE: begin
+                    command_send <= 1'b0;
+                    if (!tile0_command_received && !tile2_command_received)
+                        command_state <= TRANSFER_IDLE;
+                end
+                default: begin
+                    command_state <= TRANSFER_IDLE;
+                    command_send <= 1'b0;
+                end
+            endcase
+
+            case (event_state)
+                TRANSFER_IDLE: begin
+                    event_send <= 1'b0;
+                    if (pps_rising && arm_pending_reg &&
+                        both_arm_acknowledged && tile0_armed_timing &&
+                        tile2_armed_timing && !arm_blocked) begin
+                        event_payload <= {
+                            arm_generation,
+                            pps_sequence +
+                                {{(PPS_SEQUENCE_WIDTH-1){1'b0}}, 1'b1}
+                        };
+                        accepted_pps_sequence <= pps_sequence +
+                            {{(PPS_SEQUENCE_WIDTH-1){1'b0}}, 1'b1};
+                        event_send <= 1'b1;
+                        event_state <= TRANSFER_ASSERT;
+                        arm_pending_reg <= 1'b0;
+                    end
+                end
+                TRANSFER_ASSERT: begin
+                    event_send <= 1'b1;
+                    if (tile0_event_received && tile2_event_received) begin
+                        event_send <= 1'b0;
+                        event_state <= TRANSFER_RELEASE;
+                    end
+                end
+                TRANSFER_RELEASE: begin
+                    event_send <= 1'b0;
+                    if (!tile0_event_received && !tile2_event_received)
+                        event_state <= TRANSFER_IDLE;
+                end
+                default: begin
+                    event_state <= TRANSFER_IDLE;
+                    event_send <= 1'b0;
+                end
+            endcase
+
+            if (pps_rising) begin
+                pps_sequence <= pps_sequence +
+                    {{(PPS_SEQUENCE_WIDTH-1){1'b0}}, 1'b1};
+
+                // An arm that has not been acknowledged by both domains at
+                // this timing edge is deliberately rejected. Rearming selects
+                // a later PPS and prevents the two tiles choosing differently.
+                if ((arm_pending_reg || (cmd_ready && arm_cmd)) &&
+                    !(both_arm_acknowledged && tile0_armed_timing &&
+                      tile2_armed_timing)) begin
+                    late_arm_error <= 1'b1;
+                    arm_blocked <= 1'b1;
+                    arm_pending_reg <= 1'b0;
+                    both_arm_acknowledged <= 1'b0;
+                end
+            end
+
+            if ((arm_cmd || disarm_cmd) && !cmd_ready)
+                invalid_command_error <= 1'b1;
+            if (arm_cmd && disarm_cmd)
+                invalid_command_error <= 1'b1;
+
+            if (bypass) begin
+                arm_pending_reg <= 1'b0;
+                both_arm_acknowledged <= 1'b0;
+                arm_blocked <= 1'b0;
+            end
+        end
+    end
+
+endmodule
+
+`default_nettype wire
