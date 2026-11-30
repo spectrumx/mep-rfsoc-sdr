@@ -200,16 +200,12 @@ module adc_to_udp_stream_v1_0 #
     wire enable_next_pps_s01;                   // S01 clock domain
     reg [1:0] sync_enable_next_pps_s01;
     reg pps_comp_s01;
-    reg [63:0] fifo_0_write_en_s01_clock_count;
-    reg [63:0] fifo_1_write_en_s01_clock_count;
 
     initial begin
         pps_count = 32'h0;
         pps_detect_s01 = 1'b0;
         enable_next_pps_s00 = 1'b0;
         pps_comp_s01 = 1'b0;
-        fifo_0_write_en_s01_clock_count = 64'b0;
-        fifo_1_write_en_s01_clock_count = 64'b0;
     end
 
     // Sync enable next PPS request from S00 bus
@@ -258,31 +254,6 @@ module adc_to_udp_stream_v1_0 #
             // Sync PPS to ADC clock
             pps_comp_s01 <= pps_comp;
         end
-    end
-
-    // Capture adc_clk_count when write select transitions high 
-    always @(posedge fifo_0_write_en_s01 or negedge s01_axis_aresetn) begin
-        if (!s01_axis_aresetn) begin
-            fifo_0_write_en_s01_clock_count <= 64'h0;
-        end else begin
-            fifo_0_write_en_s01_clock_count <= adc_clk_count; // Capture on rising edge 
-        end
-    end
-
-    always @(posedge fifo_1_write_en_s01 or negedge s01_axis_aresetn) begin
-        if (!s01_axis_aresetn) begin
-            fifo_1_write_en_s01_clock_count <= 64'h0;
-        end else begin
-            fifo_1_write_en_s01_clock_count <= adc_clk_count; // Capture on rising edge 
-        end
-    end
-
-    // Select the active write enable clock count
-    always @(*) begin
-        if (buffer_select_s01)
-            write_en_clock_count = fifo_0_write_en_s01_clock_count;
-        else
-            write_en_clock_count = fifo_1_write_en_s01_clock_count;
     end
 
     // Update sample index
@@ -420,6 +391,183 @@ module adc_to_udp_stream_v1_0 #
     assign fifo_0_full_trigger_s01 = fifo_0_full_reg_s01 && !fifo_0_full_delay_s01;
     assign fifo_1_full_trigger_s01 = fifo_1_full_reg_s01 && !fifo_1_full_delay_s01;
     assign update_packet_s01 = fifo_0_full_trigger_s01 || fifo_1_full_trigger_s01;
+
+    //////////////////////////////////////////////////////////////////////////
+    // Packet timestamp (radio header first_sample_adc_clock)
+    //
+    // Each ping-pong FIFO holds exactly one packet fill between resets, but
+    // the payload alignment (udp_packet[13] and fifo_out_data_prev) carries
+    // the previous fill's last beat into the start of the next packet. The
+    // packet's first payload sample is therefore the beat written just before
+    // the first write into its own FIFO. Its adc_clk_count (tracked in
+    // last_write_clock_s01) is captured synchronously at that first write in
+    // the S01 domain, then moved to the M00 packet builder with an XPM
+    // handshake.
+    // The value is stable for a whole packet fill before the header snapshot
+    // (update_packet_s01) reads it, and it is not changed again until the
+    // FIFO has been drained and reset.
+    //////////////////////////////////////////////////////////////////////////
+
+    reg [63:0] last_write_clock_s01;          // adc_clk_count of the latest FIFO write
+    reg fifo_0_ts_armed_s01;
+    reg fifo_1_ts_armed_s01;
+    reg [63:0] fifo_0_ts_s01;
+    reg [63:0] fifo_1_ts_s01;
+    reg fifo_0_ts_pending_s01;
+    reg fifo_1_ts_pending_s01;
+    reg [63:0] fifo_0_ts_src_s01;
+    reg [63:0] fifo_1_ts_src_s01;
+    reg fifo_0_ts_send_s01;
+    reg fifo_1_ts_send_s01;
+    wire fifo_0_ts_rcv_s01;
+    wire fifo_1_ts_rcv_s01;
+    wire [63:0] fifo_0_ts_m00;
+    wire [63:0] fifo_1_ts_m00;
+
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn) begin
+            last_write_clock_s01 <= 64'h0;
+            fifo_0_ts_armed_s01 <= 1'b1;
+            fifo_1_ts_armed_s01 <= 1'b1;
+            fifo_0_ts_s01 <= 64'h0;
+            fifo_1_ts_s01 <= 64'h0;
+            fifo_0_ts_pending_s01 <= 1'b0;
+            fifo_1_ts_pending_s01 <= 1'b0;
+            fifo_0_ts_src_s01 <= 64'h0;
+            fifo_1_ts_src_s01 <= 64'h0;
+            fifo_0_ts_send_s01 <= 1'b0;
+            fifo_1_ts_send_s01 <= 1'b0;
+        end else begin
+            // Handshake: load and send when idle, release once received.
+            // Ordered before the capture so a capture in the same cycle
+            // leaves pending set and is sent next.
+            if (!fifo_0_ts_send_s01 && !fifo_0_ts_rcv_s01 && fifo_0_ts_pending_s01) begin
+                fifo_0_ts_src_s01 <= fifo_0_ts_s01;
+                fifo_0_ts_send_s01 <= 1'b1;
+                fifo_0_ts_pending_s01 <= 1'b0;
+            end else if (fifo_0_ts_send_s01 && fifo_0_ts_rcv_s01) begin
+                fifo_0_ts_send_s01 <= 1'b0;
+            end
+
+            if (!fifo_1_ts_send_s01 && !fifo_1_ts_rcv_s01 && fifo_1_ts_pending_s01) begin
+                fifo_1_ts_src_s01 <= fifo_1_ts_s01;
+                fifo_1_ts_send_s01 <= 1'b1;
+                fifo_1_ts_pending_s01 <= 1'b0;
+            end else if (fifo_1_ts_send_s01 && fifo_1_ts_rcv_s01) begin
+                fifo_1_ts_send_s01 <= 1'b0;
+            end
+
+            if (fifo_0_write_en_s01 || fifo_1_write_en_s01) begin
+                last_write_clock_s01 <= adc_clk_count;
+            end
+
+            // Arm on FIFO reset; on the first write after it, capture the
+            // clock of the preceding beat (the packet's first payload sample)
+            if (fifo_0_reset) begin
+                fifo_0_ts_armed_s01 <= 1'b1;
+            end else if (fifo_0_write_en_s01 && fifo_0_ts_armed_s01) begin
+                fifo_0_ts_armed_s01 <= 1'b0;
+                fifo_0_ts_s01 <= last_write_clock_s01;
+                fifo_0_ts_pending_s01 <= 1'b1;
+            end
+
+            if (fifo_1_reset) begin
+                fifo_1_ts_armed_s01 <= 1'b1;
+            end else if (fifo_1_write_en_s01 && fifo_1_ts_armed_s01) begin
+                fifo_1_ts_armed_s01 <= 1'b0;
+                fifo_1_ts_s01 <= last_write_clock_s01;
+                fifo_1_ts_pending_s01 <= 1'b1;
+            end
+        end
+    end
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(64)
+    ) fifo_0_ts_cdc (
+        .src_clk(s01_axis_aclk),
+        .src_in(fifo_0_ts_src_s01),
+        .src_send(fifo_0_ts_send_s01),
+        .src_rcv(fifo_0_ts_rcv_s01),
+        .dest_clk(m00_axis_aclk),
+        .dest_req(),
+        .dest_ack(1'b0),
+        .dest_out(fifo_0_ts_m00)
+    );
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(64)
+    ) fifo_1_ts_cdc (
+        .src_clk(s01_axis_aclk),
+        .src_in(fifo_1_ts_src_s01),
+        .src_send(fifo_1_ts_send_s01),
+        .src_rcv(fifo_1_ts_rcv_s01),
+        .dest_clk(m00_axis_aclk),
+        .dest_req(),
+        .dest_ack(1'b0),
+        .dest_out(fifo_1_ts_m00)
+    );
+
+    // The header snapshot is taken on update_packet_s01 (M00 domain); use the
+    // timestamp of the FIFO whose fill triggered it.
+    always @(*) begin
+        if (fifo_0_full_trigger_s01)
+            write_en_clock_count = fifo_0_ts_m00;
+        else
+            write_en_clock_count = fifo_1_ts_m00;
+    end
+
+    //////////////////////////////////////////////////////////////////////////
+    // AXI-readable S01 counters (RECEIVED_COUNTER, PPS_COUNTER)
+    //
+    // Sampled continuously in the S01 domain and moved to S00 with an XPM
+    // handshake, so a register read never returns a torn multi-bit value.
+    // Reads lag the live counters by a few cycles.
+    //////////////////////////////////////////////////////////////////////////
+
+    reg [63:0] s01_counters_src_s01;
+    reg s01_counters_send_s01;
+    wire s01_counters_rcv_s01;
+    wire [63:0] s01_counters_s00;
+
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn) begin
+            s01_counters_src_s01 <= 64'h0;
+            s01_counters_send_s01 <= 1'b0;
+        end else if (!s01_counters_send_s01 && !s01_counters_rcv_s01) begin
+            s01_counters_src_s01 <= {pps_count, received_counter_s01};
+            s01_counters_send_s01 <= 1'b1;
+        end else if (s01_counters_send_s01 && s01_counters_rcv_s01) begin
+            s01_counters_send_s01 <= 1'b0;
+        end
+    end
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(64)
+    ) s01_counters_cdc (
+        .src_clk(s01_axis_aclk),
+        .src_in(s01_counters_src_s01),
+        .src_send(s01_counters_send_s01),
+        .src_rcv(s01_counters_rcv_s01),
+        .dest_clk(s00_axi_aclk),
+        .dest_req(),
+        .dest_ack(1'b0),
+        .dest_out(s01_counters_s00)
+    );
 
     xpm_fifo_async #(
         .FIFO_MEMORY_TYPE("block"),    // Use BRAM
@@ -1162,7 +1310,7 @@ module adc_to_udp_stream_v1_0 #
                 case (s00_axi_araddr[6:0])
                     REG_CTRL: s00_axi_rdata <= {30'h0, enable_next_pps_s00, user_reset_s00};
                     REG_FREQUENCY_IDX: s00_axi_rdata <= frequency_idx;
-                    REG_RECEIVED_COUNTER: s00_axi_rdata <= received_counter_s01;
+                    REG_RECEIVED_COUNTER: s00_axi_rdata <= s01_counters_s00[31:0];
                     REG_ETH_DST_MAC_LSB: s00_axi_rdata <= {eth_dst_mac[2], eth_dst_mac[3], eth_dst_mac[4], eth_dst_mac[5]};
                     REG_ETH_DST_MAC_MSB: s00_axi_rdata <= {16'h0, eth_dst_mac[0], eth_dst_mac[1]};
                     REG_IP_SRC_ADDR: s00_axi_rdata <= {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
@@ -1171,7 +1319,7 @@ module adc_to_udp_stream_v1_0 #
                     REG_IP_DST_PORT: s00_axi_rdata <= {16'h0, udp_header[2], udp_header[3]};
                     REG_SAMPLE_IDX_OFFSET_LSB: s00_axi_rdata <= sample_idx_offset[31:0];
                     REG_SAMPLE_IDX_OFFSET_MSB: s00_axi_rdata <= sample_idx_offset[63:32];
-                    REG_PPS_COUNTER: s00_axi_rdata <= pps_count[31:0];
+                    REG_PPS_COUNTER: s00_axi_rdata <= s01_counters_s00[63:32];
                     REG_SAMPLE_RATE_NUM_LSB: s00_axi_rdata <= sample_rate_numerator[31:0];
                     REG_SAMPLE_RATE_NUM_MSB: s00_axi_rdata <= sample_rate_numerator[63:32];
                     REG_SAMPLE_RATE_DEN_LSB: s00_axi_rdata <= sample_rate_denominator[31:0];

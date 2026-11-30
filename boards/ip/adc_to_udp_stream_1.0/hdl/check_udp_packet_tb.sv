@@ -198,6 +198,27 @@ module check_udp_packet_tb;
     longint verified_packets = 0;
     bit collecting_pkt;
 
+    // S01 cycle reference for first_sample_adc_clock (radio header bytes
+    // 40-47, stream bytes 82-89). tb_s01_cycle mirrors the DUT's
+    // rising_edge_counter (rising S01 edges since s01_axis_aresetn release).
+    // At each negedge, the beat on s01_axis_tdata is the one the DUT samples
+    // at the next posedge, when it captures the counter's current value.
+    // Samples are an incrementing count, so word0 / 4 identifies the beat.
+    longint tb_s01_cycle;
+    longint beat_present_cycle [0:16383];
+
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn)
+            tb_s01_cycle <= 0;
+        else
+            tb_s01_cycle <= tb_s01_cycle + 1;
+    end
+
+    always @(negedge s01_axis_aclk) begin
+        if (s01_axis_aresetn && s01_axis_tvalid && (s01_axis_tdata[1:0] == 2'b00))
+            beat_present_cycle[s01_axis_tdata[15:2]] = tb_s01_cycle;
+    end
+
     // Packet index counter (incremented on each packet completion)
     int packet_index;
 
@@ -257,6 +278,8 @@ module check_udp_packet_tb;
         reg [7:0] exp_payload[0:8191];
         integer ip_sum;
         reg [15:0] ip_word;
+        reg [15:0] exp_first_word;
+        longint exp_first_sample_clock;
 
         // ---- Expected Ethernet header (bytes 0-13) ----
         exp_eth_header[ 0] = 8'hFF;  exp_eth_header[ 1] = 8'hFF;
@@ -342,8 +365,15 @@ module check_udp_packet_tb;
         // is_complex = 1
         exp_radio_header[38] = 8'h01;
         exp_radio_header[39] = 8'h00;
-        // write_en_clock_count = 0
-        for (i = 40; i <= 47; i = i + 1) exp_radio_header[i] = 8'h00;
+        // write_en_clock_count (first_sample_adc_clock): the S01 cycle at
+        // which the beat holding the packet's first payload sample was
+        // presented to the DUT.
+        exp_first_word = {pkt_byte_stream[107], pkt_byte_stream[106]};
+        exp_first_sample_clock = beat_present_cycle[exp_first_word[15:2]];
+        for (i = 40; i <= 47; i = i + 1)
+            exp_radio_header[i] = (exp_first_sample_clock >> ((i - 40) * 8)) & 8'hFF;
+        $display("[CHK] first_sample_adc_clock expected %0d (first payload word 0x%04x)",
+                 exp_first_sample_clock, exp_first_word);
         // pps_clock_count = 0
         for (i = 48; i <= 55; i = i + 1) exp_radio_header[i] = 8'h00;
         // reserved = 0
@@ -412,8 +442,8 @@ module check_udp_packet_tb;
         $display("[CHK]   %-8s  %-10s  %-10s  %-6s", "Byte", "Expected", "Actual", "Status");
         $display("[CHK]   %-8s  %-10s  %-10s  %-6s", "--------", "----------", "----------", "------");
         for (b = 0; b <= 63; b = b + 1) begin
-            if ((b+42) == 51 || (b+42) == 53 || (b+42) == 82) continue;  // SKIP fields - not displayed
-            if ((b+42) == 43 || (b+42) == 83) continue;  // SKIP bytes 1 and 41 of radio header - sample_idx/write_en_clock_count increment correctly
+            if ((b+42) == 51 || (b+42) == 53) continue;  // SKIP fields - not displayed
+            if ((b+42) == 43) continue;  // SKIP byte 1 of radio header - sample_idx increments per packet
             if ((b+42) < pkt_byte_count) begin
                 if (pkt_byte_stream[b+42] != exp_radio_header[b])
                     begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,

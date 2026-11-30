@@ -32,17 +32,23 @@ set_property IOSTANDARD LVCMOS18 [get_ports {led_0[0]}]
 # Define false paths between different clock domains to avoid timing violations
 # These clocks operate independently and don't need to meet timing requirements
 
+# The Ethernet TX clock txoutclk_out[0] is auto-derived by the GT, so it is
+# referenced through its source pin rather than by name (methodology
+# TIMING-28). This resolves to exactly the clock the former
+# '*txoutclk_out*' pattern matched; it is empty during synthesis, as before.
+set eth_txoutclk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects [get_cells -quiet -hierarchical -filter {REF_NAME == GTYE4_CHANNEL && NAME =~ *xxv_ethernet_0*}] -filter {REF_PIN_NAME == TXOUTCLK}]]
+
 # False paths between RFADC clocks and TX output clocks
-set_false_path -setup -from [get_clocks {RFADC0_CLK RFADC2_CLK}] -to [get_clocks *txoutclk_out*]
-set_false_path -setup -from [get_clocks *txoutclk_out*] -to [get_clocks {RFADC0_CLK RFADC2_CLK}]
+set_false_path -setup -from [get_clocks {RFADC0_CLK RFADC2_CLK}] -to $eth_txoutclk
+set_false_path -setup -from $eth_txoutclk -to [get_clocks {RFADC0_CLK RFADC2_CLK}]
 
 # False paths between RFADC clocks and PL clocks
 set_false_path -setup -from [get_clocks *clk_pl_0*] -to [get_clocks {RFADC0_CLK RFADC2_CLK}]
 set_false_path -setup -from [get_clocks {RFADC0_CLK RFADC2_CLK}] -to [get_clocks *clk_pl_0*]
 
 # False paths between PL clocks and TX output clocks
-set_false_path -setup -from [get_clocks *clk_pl_0*] -to [get_clocks *txoutclk_out*]
-set_false_path -setup -from [get_clocks *txoutclk_out*] -to [get_clocks *clk_pl_0*]
+set_false_path -setup -from [get_clocks *clk_pl_0*] -to $eth_txoutclk
+set_false_path -setup -from $eth_txoutclk -to [get_clocks *clk_pl_0*]
 
 # False paths between PL clocks and RFDAC clocks
 set_false_path -setup -from [get_clocks *clk_pl_0*] -to [get_clocks {RFDAC0_CLK RFDAC2_CLK}]

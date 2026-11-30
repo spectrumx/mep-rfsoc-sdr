@@ -546,6 +546,56 @@ module adc_to_udp_stream_axi_tb;
 
         $display("Step 13 CTRL PPS side effect checks completed.");
 
+        // ---------------------------------------------------------------
+        // Step 14: S01 counters read through the S01->S00 handshake
+        // (REG_RECEIVED_COUNTER, REG_PPS_COUNTER). CTRL is 0, so counting
+        // is enabled. Reads taken while beats stream in must never
+        // decrease or exceed the beats driven; once the stream stops they
+        // must settle on the exact counts.
+        // ---------------------------------------------------------------
+        begin
+            reg [C_S00_AXI_DATA_WIDTH-1:0] rx_base, pps_base, rd, prev_rd;
+            integer beats_driven, n;
+            axi_read(REG_RECEIVED_COUNTER, rx_base);
+            axi_read(REG_PPS_COUNTER, pps_base);
+            prev_rd = rx_base;
+            beats_driven = 0;
+            fork
+                begin
+                    for (n = 0; n < 600; n = n + 1) begin
+                        @(posedge s01_axis_aclk);
+                        s01_axis_tvalid <= 1'b1;
+                        s01_axis_tdata <= n;
+                        beats_driven = beats_driven + 1;
+                    end
+                    @(posedge s01_axis_aclk);
+                    s01_axis_tvalid <= 1'b0;
+                end
+                begin
+                    repeat (40) begin
+                        axi_read(REG_RECEIVED_COUNTER, rd);
+                        if ((rd < prev_rd) || ((rd - rx_base) > beats_driven))
+                            fail_test($sformatf("Step 14 RECEIVED_COUNTER read 0x%08h out of order (prev 0x%08h, driven %0d)",
+                                                rd, prev_rd, beats_driven));
+                        prev_rd = rd;
+                        repeat (17) @(posedge s00_axi_aclk);
+                    end
+                end
+            join
+            repeat (3) begin
+                @(posedge s01_axis_aclk); pps_comp = 1;
+                repeat (4) @(posedge s01_axis_aclk); pps_comp = 0;
+                repeat (20) @(posedge s01_axis_aclk);
+            end
+            #2000;
+            @(posedge s00_axi_aclk);
+            expect_read(REG_RECEIVED_COUNTER, rx_base + 600, "Step 14 RECEIVED_COUNTER after 600 beats");
+            expect_read(REG_PPS_COUNTER, pps_base + 3, "Step 14 PPS_COUNTER after 3 PPS edges");
+        end
+
+        $display("Step 14 S01 counter CDC checks completed.");
+
+
         // Final pass/fail
         if (total_failures == 0) begin
             $display("PASS: all S00 AXI smoke tests passed (0 failures).");
