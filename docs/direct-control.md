@@ -4,9 +4,12 @@
 the MQTT service first; both programs use `/var/lock/rfsoc.lock`, so they cannot
 own the hardware concurrently.
 
-The initial implementation exposes the existing immediate and legacy
-next-PPS capture paths. It does not access `pps_sync_ctrl` or provide dual or
-RFDC-only capture modes.
+Capture can start immediately, on the next PPS with the legacy stream gate,
+or on the next PPS with the PPS sync controller releasing both RFDC tiles on
+the same edge (`capture.synced_pps`, TUI **Capture on next PPS
+(synchronized)**, startup flag `--pps-sync`). The legacy modes put the
+controller in bypass first; reset leaves it as configured. Status includes a
+`pps_sync` object (`null` when the bitstream has no controller).
 
 ## Human control
 

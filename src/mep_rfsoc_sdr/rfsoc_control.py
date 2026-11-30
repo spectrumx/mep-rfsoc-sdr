@@ -45,7 +45,7 @@ def _ipython_banner(controller):
         "  clock={clock} state={state} RX={rx} TX={tx}\n"
         "  bitfile={bitfile}\n"
         "Objects: ol (overlay), ctl (high-level controller), state() (snapshot), args\n"
-        "Examples: ctl.reset(); ctl.capture_now(); ctl.capture_next_pps(); state()"
+        "Examples: ctl.reset(); ctl.capture_now(); ctl.capture_next_pps(); ctl.capture_synced_pps(); state()"
     ).format(
         clock=identity["clock_source"],
         state=status["state"],

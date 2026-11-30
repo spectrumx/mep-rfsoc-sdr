@@ -202,11 +202,13 @@ class ControlTui:
     def _capture_menu(self):
         choice = self._radio(
             "Capture control",
-            "Only the existing immediate and legacy next-PPS paths are available.",
+            "Legacy capture modes put the PPS sync controller in bypass; the "
+            "synchronized mode uses it instead of the legacy gate.",
             [
                 ("reset", "Reset selected RX streams"),
                 ("immediate", "Start immediate capture"),
                 ("next_pps", "Start legacy next-PPS capture"),
+                ("synced_pps", "Capture on next PPS (synchronized)"),
                 (None, "Back"),
             ],
         )
@@ -216,6 +218,7 @@ class ControlTui:
             "reset": self.controller.reset,
             "immediate": self.controller.capture_now,
             "next_pps": self.controller.capture_next_pps,
+            "synced_pps": self.controller.capture_synced_pps,
         }
         result = methods[choice]()
         self._event("Capture action: %s" % choice)

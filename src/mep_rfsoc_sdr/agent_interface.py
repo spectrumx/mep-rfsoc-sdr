@@ -40,6 +40,7 @@ OPERATION_SCHEMAS = {
     "capture.reset": _schema(),
     "capture.immediate": _schema(),
     "capture.next_pps": _schema(),
+    "capture.synced_pps": _schema(),
     "tx.start": _schema(),
     "tx.stop": _schema(),
     "pll.get": _schema(
@@ -89,6 +90,7 @@ RESULT_SCHEMAS = {
     "capture.reset": {"type": "object"},
     "capture.immediate": {"type": "object"},
     "capture.next_pps": {"type": "object"},
+    "capture.synced_pps": {"type": "object"},
     "tx.start": {"type": "object"},
     "tx.stop": {"type": "object"},
     "pll.get": {"type": "object"},
@@ -221,6 +223,9 @@ class OperationRegistry:
         if operation == "capture.next_pps":
             self._require_keys(arguments, ())
             return self.controller.capture_next_pps()
+        if operation == "capture.synced_pps":
+            self._require_keys(arguments, ())
+            return self.controller.capture_synced_pps()
         if operation == "tx.start":
             self._require_keys(arguments, ())
             if not self.allow_tx:

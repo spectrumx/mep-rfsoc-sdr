@@ -113,6 +113,13 @@ def add_hardware_arguments(parser):
         help="Use internal clock instead of external ref",
     )
     parser.add_argument(
+        "--pps-sync",
+        action="store_true",
+        help="Start capture with the PPS sync controller (RFDC tiles released "
+        "together on the next PPS) instead of the legacy next-PPS gate; "
+        "external clock only",
+    )
+    parser.add_argument(
         "--tx-channel",
         type=str,
         default=None,

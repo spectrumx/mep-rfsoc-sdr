@@ -80,6 +80,7 @@ set_channel_ctrl = cc.set_channel_ctrl
 hold_capture_in_reset = cc.hold_capture_in_reset
 capture_now = cc.capture_now
 capture_next_pps = cc.capture_next_pps
+capture_synced_pps = cc.capture_synced_pps
 verify_pll_locks = cc.verify_pll_locks
 smoke_test_stream_registers = cc.smoke_test_stream_registers
 initialize_hardware = cc.initialize_hardware
@@ -190,6 +191,9 @@ def handle_command(command, args, data):
     elif command == "capture_next_pps":
         capture_next_pps(data)
         publish_status(data, "capture_next_pps")
+    elif command == "capture_synced_pps":
+        capture_synced_pps(data)
+        publish_status(data, "capture_synced_pps")
     elif command == "set":
         handle_set(args, data)
     elif command == "get":

@@ -15,6 +15,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from threading import RLock
 
+if __package__ in (None, ""):
+    import pps_sync_ctrl as pps
+else:
+    from . import pps_sync_ctrl as pps
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BITFILE_NAME = "sdr_bitstream.bit"
@@ -25,6 +30,7 @@ DAC_SAMPLE_FREQUENCY_MHZ = 1024
 ADC_DECIMATION = 16
 ADC_IF_MHZ = 1090
 OVERLAY_SETTLE_TIME_S = 5.0
+PPS_SYNC_ARM_TIMEOUT_S = 0.1
 
 ALL_CHANNELS = ("A", "B", "C", "D")
 
@@ -51,9 +57,10 @@ TX_CHANNEL_CONFIG = {
 
 
 class Ctrl(Enum):
-    CAPTURE = 0
-    RESET = 1
-    CAPTURE_NEXT_PPS = 3
+    # adc_to_udp_stream REG_CTRL = {enable_next_pps, user_reset}.
+    CAPTURE = 0           # stream enabled
+    RESET = 1             # stream held in reset
+    CAPTURE_NEXT_PPS = 3  # held in reset until the next PPS clears both bits
 
 
 class CommandError(ValueError):
@@ -74,6 +81,7 @@ class CaptureData:
     f_s: float = 0.0
     pps_count: int = 0
     pps_publish_interval_s: float = 0.0
+    pps_sync: object = None  # PPS sync controller status dict, or None
     channels: tuple = field(default_factory=tuple)
 
     # The service still stores these values here for wire compatibility. The
@@ -122,6 +130,7 @@ def status_payload(data):
         "f_if_hz": status_number(data.f_if_hz),
         "f_s": status_number(data.f_s),
         "pps_count": data.pps_count,
+        "pps_sync": data.pps_sync,
         "channels": data.channels,
         "tx_enabled": data.tx_enabled,
         "tx_channels": data.tx_channels,
@@ -460,18 +469,26 @@ def hold_capture_in_reset(data):
     data.state = "error"
 
 
-def capture_now(data):
-    set_channel_ctrl(Ctrl.RESET, data)
-    for channel in data.channels:
-        stream = stream_for(channel, data)
-        stream.register_map.SAMPLE_IDX_OFFSET_LSB = 0
-        stream.register_map.SAMPLE_IDX_OFFSET_MSB = 0
-    set_channel_ctrl(Ctrl.CAPTURE, data)
+def pps_sync_for(data):
+    """PPS sync controller driver, or None if the bitstream has none."""
+    return pps.PpsSyncCtrl.from_overlay(data.ol)
 
 
-def capture_next_pps(data):
-    set_channel_ctrl(Ctrl.RESET, data)
-    data.pps_count = 0
+def select_legacy_pps_mode(data):
+    """Put the PPS sync controller in bypass so legacy capture runs alone.
+
+    Bypass is the controller's boot default, so this writes nothing unless
+    capture_synced_pps was used earlier. Without a controller it is a no-op.
+    """
+    ctrl = pps_sync_for(data)
+    if ctrl is not None and not ctrl.bypass:
+        ctrl.set_bypass(True)
+        logging.info("PPS sync controller returned to bypass for legacy capture")
+
+
+def _write_next_pps_sample_offset(data):
+    """Wait for the first half of a second, then set SAMPLE_IDX_OFFSET for
+    a capture that starts on the next PPS."""
     current_time = time.time()
     while (current_time - int(current_time)) > 0.5:
         time.sleep(0.1)
@@ -485,7 +502,59 @@ def capture_next_pps(data):
         stream = stream_for(channel, data)
         stream.register_map.SAMPLE_IDX_OFFSET_LSB = lsb
         stream.register_map.SAMPLE_IDX_OFFSET_MSB = msb
+
+
+def capture_now(data):
+    select_legacy_pps_mode(data)
+    set_channel_ctrl(Ctrl.RESET, data)
+    for channel in data.channels:
+        stream = stream_for(channel, data)
+        stream.register_map.SAMPLE_IDX_OFFSET_LSB = 0
+        stream.register_map.SAMPLE_IDX_OFFSET_MSB = 0
+    set_channel_ctrl(Ctrl.CAPTURE, data)
+
+
+def capture_next_pps(data):
+    select_legacy_pps_mode(data)
+    set_channel_ctrl(Ctrl.RESET, data)
+    data.pps_count = 0
+    _write_next_pps_sample_offset(data)
     set_channel_ctrl(Ctrl.CAPTURE_NEXT_PPS, data)
+
+
+def capture_synced_pps(data):
+    """Start capture on the next PPS with both RFDC tiles released together.
+
+    RFDC-only mode of the PPS sync controller: the controller holds the
+    tile-0 and tile-2 RFDC stream resets until the next PPS and releases both
+    on that edge. The UDP streams are enabled with plain CTRL=CAPTURE (no
+    legacy next-PPS gate), so they see no samples until the release. The
+    controller is left as configured afterwards; reset does not change it.
+    """
+    ctrl = pps_sync_for(data)
+    if ctrl is None:
+        raise CommandError(
+            "capture_synced_pps requires the PPS sync controller "
+            f"({pps.IP_NAME}), which this bitstream does not have"
+        )
+    ctrl.check_version()
+    set_channel_ctrl(Ctrl.RESET, data)
+    data.pps_count = 0
+    _write_next_pps_sample_offset(data)
+    ctrl.clear_errors()
+    if ctrl.bypass:
+        ctrl.set_bypass(False)
+    ctrl.arm()
+    status = ctrl.wait_for(lambda st: st.both_armed or st.error_summary,
+                           PPS_SYNC_ARM_TIMEOUT_S)
+    if status.error_summary or not status.both_armed:
+        raise pps.PpsSyncError(
+            f"PPS sync controller rejected the arm: {status.as_dict()}"
+        )
+    set_channel_ctrl(Ctrl.CAPTURE, data)
+    data.pps_sync = status.as_dict()
+    logging.info("PPS sync controller armed (generation %d); capture starts "
+                 "on the next PPS", status.arm_generation)
 
 
 def _resolve_pll_locked_value():
@@ -583,7 +652,12 @@ def start_initial_capture(args, data):
     if args.reset:
         return
     if args.internal_clock:
+        if getattr(args, "pps_sync", False):
+            logging.warning("--pps-sync needs the external clock and PPS; "
+                            "starting an immediate capture instead")
         capture_now(data)
+    elif getattr(args, "pps_sync", False):
+        capture_synced_pps(data)
     else:
         capture_next_pps(data)
 
@@ -597,8 +671,15 @@ def read_pps_counter(data):
     )
 
 
+def refresh_pps_sync(data):
+    ctrl = pps_sync_for(data)
+    data.pps_sync = None if ctrl is None else ctrl.status().as_dict()
+    return data.pps_sync
+
+
 def refresh_pps_count(data):
     data.pps_count = read_pps_counter(data)
+    refresh_pps_sync(data)
     return data.pps_count
 
 
@@ -797,6 +878,11 @@ class CaptureController:
     def capture_next_pps(self):
         with self.data.hardware_lock:
             capture_next_pps(self.data)
+            return self.status(refresh=True)
+
+    def capture_synced_pps(self):
+        with self.data.hardware_lock:
+            capture_synced_pps(self.data)
             return self.status(refresh=True)
 
     def set_rx_channels(self, value):
