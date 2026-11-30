@@ -549,6 +549,7 @@ module adc_to_udp_stream_axi_tb;
         // Final pass/fail
         if (total_failures == 0) begin
             $display("PASS: all S00 AXI smoke tests passed (0 failures).");
+            $display("ADC_TO_UDP_STREAM_AXI_PASS");
         end else begin
             $display("FAIL: %0d test(s) failed.", total_failures);
         end

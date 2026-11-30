@@ -569,6 +569,7 @@ module lut_waveform_gen_tb;
             $fatal;
         end else begin
             $display("PASS: All frequency and phase tests passed");
+            $display("LUT_WAVEFORM_GEN_PASS");
         end
         $display("========================================\n");
 

@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Run from this directory: boards/ip/adc_to_udp_stream_1.0/hdl/
+# Can be run from any directory (switches to boards/ip/adc_to_udp_stream_1.0/hdl/).
 set -euo pipefail
 
-VIVADO_SETTINGS="/opt/Xilinx/Vivado/2024.1/settings64.sh"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
+cd "${SCRIPT_DIR}"
+# shellcheck source=../../sim_check.bash
+source "${SCRIPT_DIR}/../../sim_check.bash"
+
+VIVADO_SETTINGS="/tools/Xilinx/Vivado/2024.1/settings64.sh"
 if [[ ! -f "${VIVADO_SETTINGS}" ]]; then
   echo "error: Vivado settings not found at ${VIVADO_SETTINGS}" >&2
   exit 1
@@ -100,5 +106,7 @@ xelab -debug typical check_udp_packet_tvalid_tb glbl -s sim_check_udp_packet_tva
 if [[ "${USE_GUI}" -eq 1 ]]; then
   xsim sim_check_udp_packet_tvalid -gui -view "${WCFG_FILE}"
 else
-  xsim sim_check_udp_packet_tvalid -runall
+  mkdir -p "${PROJECT_ROOT}/.cache"
+  xsim sim_check_udp_packet_tvalid -runall 2>&1 | tee "${PROJECT_ROOT}/.cache/sim_check_udp_packet_tvalid-sim-results.txt"
+  check_sim_log "${PROJECT_ROOT}/.cache/sim_check_udp_packet_tvalid-sim-results.txt" '^CHECK_UDP_PACKET_TVALID_PASS$'
 fi

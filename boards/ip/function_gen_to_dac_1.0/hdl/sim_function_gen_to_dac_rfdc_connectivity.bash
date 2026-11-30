@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Run from this directory: boards/ip/function_gen_to_dac_1.0/hdl/
-# Requires Vivado 2024.1 tools from /opt/Xilinx/Vivado/2024.1/settings64.sh.
+# Can be run from any directory (switches to boards/ip/function_gen_to_dac_1.0/hdl/).
+# Requires Vivado 2024.1 tools from /tools/Xilinx/Vivado/2024.1/settings64.sh.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
+cd "${SCRIPT_DIR}"
+# shellcheck source=../../sim_check.bash
+source "${SCRIPT_DIR}/../../sim_check.bash"
 
 usage() {
   cat <<'EOF'
@@ -36,7 +42,7 @@ for a in "$@"; do
   esac
 done
 
-VIVADO_SETTINGS="/opt/Xilinx/Vivado/2024.1/settings64.sh"
+VIVADO_SETTINGS="/tools/Xilinx/Vivado/2024.1/settings64.sh"
 if [[ ! -f "${VIVADO_SETTINGS}" ]]; then
   echo "error: Vivado settings file not found: ${VIVADO_SETTINGS}" >&2
   exit 1
@@ -73,5 +79,7 @@ xelab -debug typical function_gen_to_dac_rfdc_connectivity_tb -s sim_function_ge
 if [[ "${USE_GUI}" -eq 1 ]]; then
   xsim sim_function_gen_to_dac_rfdc_connectivity -gui
 else
-  xsim sim_function_gen_to_dac_rfdc_connectivity -runall
+  mkdir -p "${PROJECT_ROOT}/.cache"
+  xsim sim_function_gen_to_dac_rfdc_connectivity -runall 2>&1 | tee "${PROJECT_ROOT}/.cache/sim_function_gen_to_dac_rfdc_connectivity-sim-results.txt"
+  check_sim_log "${PROJECT_ROOT}/.cache/sim_function_gen_to_dac_rfdc_connectivity-sim-results.txt" '^FUNCTION_GEN_TO_DAC_RFDC_CONNECTIVITY_PASS$'
 fi

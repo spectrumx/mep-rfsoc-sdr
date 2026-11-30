@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
-# Run from this directory: boards/ip/adc_to_udp_stream_1.0/hdl/
-# Requires Vivado 2024.1 tools from /opt/Xilinx/Vivado/2024.1/settings64.sh.
+# Can be run from any directory (switches to boards/ip/adc_to_udp_stream_1.0/hdl/).
+# Requires Vivado 2024.1 tools from /tools/Xilinx/Vivado/2024.1/settings64.sh.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
+cd "${SCRIPT_DIR}"
+# shellcheck source=../../sim_check.bash
+source "${SCRIPT_DIR}/../../sim_check.bash"
 
 usage() {
   cat <<'EOF'
@@ -36,7 +42,7 @@ for a in "$@"; do
   esac
 done
 
-VIVADO_SETTINGS="/opt/Xilinx/Vivado/2024.1/settings64.sh"
+VIVADO_SETTINGS="/tools/Xilinx/Vivado/2024.1/settings64.sh"
 if [[ ! -f "${VIVADO_SETTINGS}" ]]; then
   echo "error: Vivado settings file not found: ${VIVADO_SETTINGS}" >&2
   exit 1
@@ -99,5 +105,7 @@ if [[ "${USE_GUI}" -eq 1 ]]; then
     xsim sim_adc_to_udp_stream -gui
   fi
 else
-  xsim sim_adc_to_udp_stream -runall
+  mkdir -p "${PROJECT_ROOT}/.cache"
+  xsim sim_adc_to_udp_stream -runall 2>&1 | tee "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream-sim-results.txt"
+  check_sim_log "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream-sim-results.txt" '^ADC_TO_UDP_STREAM_SMOKE_DONE$'
 fi

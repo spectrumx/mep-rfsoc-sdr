@@ -49,3 +49,11 @@ _version.py
 # Ignore planning files
 *_plan.md
 .cache/
+
+# LLM agent config (kept local, never tracked)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.claude/
+.pi/
+.mcp.json

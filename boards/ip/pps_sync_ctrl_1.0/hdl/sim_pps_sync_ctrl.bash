@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
 CACHE_DIR="${PROJECT_ROOT}/.cache"
-VIVADO_SETTINGS="/opt/Xilinx/Vivado/2024.1/settings64.sh"
+VIVADO_SETTINGS="/tools/Xilinx/Vivado/2024.1/settings64.sh"
 
 if [[ ! -f "${VIVADO_SETTINGS}" ]]; then
   echo "error: Vivado settings file not found: ${VIVADO_SETTINGS}" >&2

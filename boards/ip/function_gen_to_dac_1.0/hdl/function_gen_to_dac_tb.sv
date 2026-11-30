@@ -1495,7 +1495,7 @@ module function_gen_to_dac_tb;
             if (measured_freq > 0) begin
                 real err_pct;
                 err_pct = (measured_freq - expected_freq) / expected_freq * 100.0;
-                $display("  Error: %+.2f %%", err_pct);
+                $display("  Error: %0.2f %%", err_pct);
                 if (err_pct < -FREQ_TOL_PCT || err_pct > FREQ_TOL_PCT) begin
                     $display("  FAIL: frequency error exceeds %.0f%% tolerance", FREQ_TOL_PCT);
                     freq_fail = 1;
@@ -3280,6 +3280,7 @@ module function_gen_to_dac_tb;
             $fatal;
         end else begin
             $display("PASS: All Step 2.2 + Step 2.3 + Step 2.4.1-2.4.5 + Step 2.5.1-2.5.7 + Step 2.6.1-2.6.4 tests passed");
+            $display("FUNCTION_GEN_TO_DAC_PASS");
         end
         $display("========================================\n");
 

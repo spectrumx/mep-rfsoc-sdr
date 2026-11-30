@@ -749,6 +749,7 @@ module adc_to_udp_stream_axis_tb;
                      header_stall_done, radio_stall_done, payload_stall_done, final_stall_done);
             if ((protocol_failures == 0) && (byte_check_failures == 0)) begin
                 $display("PASS: AXIS M00 characterization test passed (0 failures).");
+                $display("ADC_TO_UDP_STREAM_AXIS_PASS");
             end else begin
                 $display("FAIL: AXIS M00 characterization protocol_failures=%0d byte_check_failures=%0d",
                          protocol_failures, byte_check_failures);

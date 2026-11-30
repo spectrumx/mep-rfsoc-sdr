@@ -71,7 +71,7 @@ IPython handoff, NDJSON agent protocol, and JSON batch plans, see
 The build scripts expect Vivado 2024.1 and a license for the XXV_Ethernet core. Source the Vivado environment script, the path will depend on the installation:
 
 ```bash
-source /opt/Xilinx/Vivado/2024.1/settings64.sh
+source /tools/Xilinx/Vivado/2024.1/settings64.sh
 ```
 
 Initialize and build the Vivado project:

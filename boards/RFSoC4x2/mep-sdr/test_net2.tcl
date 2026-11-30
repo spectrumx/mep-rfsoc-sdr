@@ -1,5 +1,5 @@
 open_project mep-sdr.xpr
-set bd_file [get_files -of_objects [get_filesets sources_1] -filter {NAME =~ *block_design.bd*}]
+set bd_file [get_files -of_objects [get_filesets sources_1] -filter {FILE_TYPE == "Block Designs" && NAME =~ */block_design.bd}]
 open_bd_design [get_property NAME [lindex $bd_file 0]]
 
 # Get ports properly

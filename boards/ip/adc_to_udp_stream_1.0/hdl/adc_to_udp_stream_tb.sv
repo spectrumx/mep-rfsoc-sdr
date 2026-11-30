@@ -303,6 +303,8 @@ module adc_to_udp_stream_v1_0_tb;
         end
 
         $display("Testbench finished successfully");
+        // Stimulus-only smoke test (no self-checks): marker means completion only.
+        $display("ADC_TO_UDP_STREAM_SMOKE_DONE");
         $stop;
     end
 

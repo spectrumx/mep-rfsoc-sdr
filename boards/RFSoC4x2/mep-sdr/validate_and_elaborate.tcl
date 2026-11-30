@@ -61,7 +61,7 @@ proc bd_hex_to_int {value} {
 open_project mep-sdr.xpr
 
 set bd_files [get_files -of_objects [get_filesets sources_1] \
-              -filter {NAME =~ *block_design.bd*}]
+              -filter {FILE_TYPE == "Block Designs" && NAME =~ */block_design.bd}]
 if {[llength $bd_files] != 1} {
     puts "FATAL: expected exactly one block_design.bd"
     exit 1

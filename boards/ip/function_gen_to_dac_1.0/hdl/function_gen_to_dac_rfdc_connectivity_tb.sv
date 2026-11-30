@@ -304,6 +304,7 @@ module function_gen_to_dac_rfdc_connectivity_tb;
         end
 
         $display("RFDC connectivity test PASSED");
+        $display("FUNCTION_GEN_TO_DAC_RFDC_CONNECTIVITY_PASS");
         $finish;
     end
 endmodule
