@@ -62,6 +62,10 @@ Command line options:
 | `--tx-amplitude` | `8191` | TX waveform peak amplitude in signed 14-bit DAC bins, `0..8191`. |
 | `-l`, `--log-level` | `INFO` | Python logging level. |
 
+For direct control on the Zynq without MQTT, including the interactive TUI,
+IPython handoff, NDJSON agent protocol, and JSON batch plans, see
+[Direct RFSoC Control](docs/direct-control.md).
+
 ## Vivado build guide
 
 The build scripts expect Vivado 2024.1 and a license for the XXV_Ethernet core. Source the Vivado environment script, the path will depend on the installation:

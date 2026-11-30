@@ -8,7 +8,7 @@ description = "MEP RFSoC SDR package for SpectrumX project"
 readme = "README.md"
 requires-python = ">=3.7"
 license = "BSD-3-Clause"
-dependencies = ["paho-mqtt", "pynq>=2.7"]
+dependencies = ["ipython", "paho-mqtt", "pynq>=2.7"]
 dynamic = ["version"]
 
 [[project.authors]]
@@ -20,6 +20,7 @@ source = "https://github.com/spectrumx/mep-rfsoc-sdr.git"
 
 [project.scripts]
 start_capture_rx = "mep_rfsoc_sdr.start_capture_rx:main"
+rfsoc_control = "mep_rfsoc_sdr.rfsoc_control:main"
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src", "get_bitstream.py"]
