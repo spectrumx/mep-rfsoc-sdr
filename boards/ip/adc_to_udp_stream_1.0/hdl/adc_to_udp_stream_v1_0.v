@@ -322,6 +322,8 @@ module adc_to_udp_stream_v1_0 #
 
     wire fifo_0_full_s01;
     wire fifo_1_full_s01;
+    wire fifo_0_full_raw_s01;
+    wire fifo_1_full_raw_s01;
     wire fifo_0_empty;
     wire fifo_1_empty;
     wire fifo_0_rst_busy_s01;
@@ -331,6 +333,8 @@ module adc_to_udp_stream_v1_0 #
     wire fifo_0_rst_combined_s01;
     wire fifo_1_rst_combined_s01;
     wire capture_enable_s01;
+    wire fifo_0_ready_s01;
+    wire fifo_1_ready_s01;
 
     initial begin
         fifo_0_empty_latched = 1'b0;
@@ -345,8 +349,8 @@ module adc_to_udp_stream_v1_0 #
             fifo_0_reset <= 1;
             fifo_1_reset <= 1;
         end else begin
-            // Write data to the appropriate buffer
-            // Increment counter
+            // The source-visible sample counter follows TVALID. FIFO write
+            // enables below still block storage during reset-busy windows.
             if (s01_axis_tvalid) begin
                 received_counter_s01 <= received_counter_s01 + 1;
             end
@@ -379,9 +383,12 @@ module adc_to_udp_stream_v1_0 #
     assign fifo_0_rst_combined_s01 = fifo_0_rst_busy_s01 || fifo_0_rst_busy_latched_s01;
     assign fifo_1_rst_combined_s01 = fifo_1_rst_busy_s01 || fifo_1_rst_busy_latched_s01;
 
-    assign capture_enable_s01 = !user_reset_s01 || pps_detect_s01; 
-    assign fifo_0_write_en_s01 = s01_axis_tvalid && s01_axis_aresetn && capture_enable_s01 && !fifo_0_rst_combined_s01 && !buffer_select_s01;
-    assign fifo_1_write_en_s01 = s01_axis_tvalid && s01_axis_aresetn && capture_enable_s01 && !fifo_1_rst_combined_s01 && buffer_select_s01;
+    assign capture_enable_s01 = !user_reset_s01 || pps_detect_s01;
+    assign fifo_0_ready_s01 = s01_axis_aresetn && capture_enable_s01 && !fifo_0_rst_combined_s01;
+    assign fifo_1_ready_s01 = s01_axis_aresetn && capture_enable_s01 && !fifo_1_rst_combined_s01;
+    assign s01_axis_tready = 1'b1;
+    assign fifo_0_write_en_s01 = s01_axis_tvalid && fifo_0_ready_s01 && !buffer_select_s01;
+    assign fifo_1_write_en_s01 = s01_axis_tvalid && fifo_1_ready_s01 && buffer_select_s01;
 
     // Flag fifo full transition for a single cycle
     always @(posedge m00_axis_aclk) begin
@@ -436,6 +443,7 @@ module adc_to_udp_stream_v1_0 #
         .wr_clk(s01_axis_aclk),
         .wr_en(fifo_0_write_en_s01),
         .din(s01_axis_tdata),
+        .full(fifo_0_full_raw_s01),
         .prog_full(fifo_0_full_s01),
         .wr_data_count(fifo_0_wr_count),
         .wr_rst_busy(fifo_0_wr_rst_busy),
@@ -469,6 +477,7 @@ module adc_to_udp_stream_v1_0 #
         .wr_clk(s01_axis_aclk),
         .wr_en(fifo_1_write_en_s01),
         .din(s01_axis_tdata),
+        .full(fifo_1_full_raw_s01),
         .prog_full(fifo_1_full_s01),
         .wr_data_count(fifo_1_wr_count),
         .wr_rst_busy(fifo_1_wr_rst_busy),
@@ -739,6 +748,7 @@ module adc_to_udp_stream_v1_0 #
     wire fifo_0_full_reg_m00;
     wire fifo_1_full_reg_m00;
     wire update_packet_m00;
+    wire capture_enable_m00;
 
     // Send UDP Packet over AXI bus
     assign start_payload = (packet_state >= (HEADER_STATE-FIFO_READ_DELAY)) && (packet_state <= FINAL_STATE);
@@ -762,7 +772,16 @@ module adc_to_udp_stream_v1_0 #
         .signal_clk1(update_packet_m00)
     );
 
+    signal_clock_sync capture_enable_sync (
+        .clk1_in(m00_axis_aclk),
+        .signal_clk0(capture_enable_s01),
+        .signal_clk1(capture_enable_m00)
+    );
+
     reg udp_packet_axis_valid;
+    wire udp_packet_axis_tvalid = udp_packet_axis_valid && capture_enable_m00;
+    wire m00_axis_can_load = m00_axis_tready;
+
     always @(posedge m00_axis_aclk or negedge m00_axis_aresetn) begin
         if (~m00_axis_aresetn || user_reset_m00) begin
             packet_idx <= 64'd0;
@@ -779,7 +798,7 @@ module adc_to_udp_stream_v1_0 #
                 packet_state <= 16'd0;
                 start_udp_header <= 1'b1;
                 packet_idx <= packet_idx + 1;       // Increment packets sent counter
-            end else if (m00_axis_tready) begin
+            end else if (m00_axis_can_load) begin
                 if (start_udp_header) begin
                     // Wait one cycle for packet to update
                     in_udp_header <= 1'b1;
@@ -791,7 +810,7 @@ module adc_to_udp_stream_v1_0 #
                         start_udp_header <= 1'b0;
                         in_udp_header <= 1'b0;
                     end
-                end 
+                end
 
                 // Increment packet state
                 if (in_udp_header || in_payload) begin
@@ -827,20 +846,21 @@ module adc_to_udp_stream_v1_0 #
 
     end
 
-    // Assign the latched values to the read enables
-    // disable when tready is low
-    assign fifo_0_read_en = fifo_0_read_en_latched && start_payload && m00_axis_tready && !fifo_0_rst_busy_s01;
-    assign fifo_1_read_en = fifo_1_read_en_latched && start_payload && m00_axis_tready && !fifo_1_rst_busy_s01;
+    // Read FIFO data only when the M00 master can load a new output beat.
+    assign fifo_0_read_en = fifo_0_read_en_latched && start_payload && m00_axis_can_load && !fifo_0_rst_busy_s01;
+    assign fifo_1_read_en = fifo_1_read_en_latched && start_payload && m00_axis_can_load && !fifo_1_rst_busy_s01;
 
     always @(posedge m00_axis_aclk or negedge m00_axis_aresetn) begin
         if (~m00_axis_aresetn || user_reset_m00) begin
             udp_packet_axis_data <= 16'b0; // default to 0
             fifo_out_data_prev <= 16'b0; // default to 0
             udp_packet_axis_valid <= 1'b0;
-        end else begin
-            // First transaction 
+        end else if (m00_axis_can_load) begin
+            // First transaction
             if (start_udp_header && !in_udp_header) begin
-                // Assign tdata
+                // Prefetch tdata one cycle before asserting TVALID so the
+                // header-to-payload byte alignment stays fixed.
+                udp_packet_axis_valid <= 1'b0;
                 udp_packet_axis_data <= udp_packet[packet_state];
             end else if(in_udp_header) begin
             // If read enable is active, assign AXIS buffer to FIFO output
@@ -860,32 +880,171 @@ module adc_to_udp_stream_v1_0 #
         end
     end
 
-    wire capture_enable_m00;
-    signal_clock_sync capture_enable_sync (
-        .clk1_in(m00_axis_aclk),
-        .signal_clk0(capture_enable_s01),
-        .signal_clk1(capture_enable_m00)
-    );
-
     // AXI4-Stream control signals
-    assign m00_axis_tvalid = udp_packet_axis_valid && capture_enable_m00;     // Valid when we're in the middle of sending the packet
-    assign m00_axis_tdata = m00_axis_tvalid ? udp_packet_axis_data : 64'h0;               // Transmit each 64-bit word of the UDP packet
+    assign m00_axis_tvalid = udp_packet_axis_tvalid; // Valid when we're in the middle of sending the packet
+    assign m00_axis_tdata = udp_packet_axis_data;       // Transmit each 64-bit word of the UDP packet
     assign m00_axis_tuser = 1'b0;
     assign m00_axis_tlast = (packet_state == FINAL_STATE) && m00_axis_tvalid; // Mark the last word of the packet
-    assign m00_axis_tkeep = m00_axis_tlast ? 8'h3 : 8'hFF;
-
-    assign s01_axis_tready = 1'b1;
-
+    assign m00_axis_tkeep = m00_axis_tlast ? 8'h03 : 8'hFF;
     //////////////////////////////////////////////////////////////////////////
     // AXI4-Lite Control Bus
     //////////////////////////////////////////////////////////////////////////
 
-    assign s00_axi_awready = 1'b1;
-    assign s00_axi_wready = 1'b1;
+    localparam [6:0] REG_CTRL                    = 7'h00;
+    localparam [6:0] REG_FREQUENCY_IDX           = 7'h04;
+    localparam [6:0] REG_RECEIVED_COUNTER        = 7'h08;
+    localparam [6:0] REG_ETH_DST_MAC_LSB         = 7'h0C;
+    localparam [6:0] REG_ETH_DST_MAC_MSB         = 7'h10;
+    localparam [6:0] REG_IP_SRC_ADDR             = 7'h14;
+    localparam [6:0] REG_IP_DST_ADDR             = 7'h18;
+    localparam [6:0] REG_IP_SRC_PORT             = 7'h1C;
+    localparam [6:0] REG_IP_DST_PORT             = 7'h20;
+    localparam [6:0] REG_SAMPLE_IDX_OFFSET_LSB   = 7'h24;
+    localparam [6:0] REG_SAMPLE_IDX_OFFSET_MSB   = 7'h28;
+    localparam [6:0] REG_PPS_COUNTER             = 7'h2C;
+    localparam [6:0] REG_SAMPLE_RATE_NUM_LSB     = 7'h30;
+    localparam [6:0] REG_SAMPLE_RATE_NUM_MSB     = 7'h34;
+    localparam [6:0] REG_SAMPLE_RATE_DEN_LSB     = 7'h38;
+    localparam [6:0] REG_SAMPLE_RATE_DEN_MSB     = 7'h3C;
+
     assign s00_axi_bresp = 2'b00;
-    assign s00_axi_bvalid = s00_axi_wvalid;
-    assign s00_axi_arready = 1'b1;
     assign s00_axi_rresp = 2'b00;
+
+    // Merge AXI byte-lane writes into a 32-bit register image. Each WSTRB bit
+    // selects the corresponding byte from the incoming write data; unselected
+    // bytes retain the current register value.
+    function automatic [31:0] apply_wstrb;
+        input [31:0] old_value;
+        input [31:0] new_value;
+        input [3:0]  wstrb;
+        begin
+            apply_wstrb[7:0]   = wstrb[0] ? new_value[7:0]   : old_value[7:0];
+            apply_wstrb[15:8]  = wstrb[1] ? new_value[15:8]  : old_value[15:8];
+            apply_wstrb[23:16] = wstrb[2] ? new_value[23:16] : old_value[23:16];
+            apply_wstrb[31:24] = wstrb[3] ? new_value[31:24] : old_value[31:24];
+        end
+    endfunction
+
+    wire [31:0] ctrl_word;
+    wire [31:0] eth_dst_mac_lsb_word;
+    wire [31:0] eth_dst_mac_msb_word;
+    wire [31:0] ip_src_word;
+    wire [31:0] ip_dst_word;
+    wire [31:0] udp_src_port_word;
+    wire [31:0] udp_dst_port_word;
+
+    assign ctrl_word = {30'h0, enable_next_pps_s00, user_reset_s00};
+    assign eth_dst_mac_lsb_word = {eth_dst_mac_lsb[0], eth_dst_mac_lsb[1], eth_dst_mac_lsb[2], eth_dst_mac_lsb[3]};
+    assign eth_dst_mac_msb_word = {16'h0, eth_dst_mac[0], eth_dst_mac[1]};
+    assign ip_src_word = {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
+    assign ip_dst_word = {ip_header[16], ip_header[17], ip_header[18], ip_header[19]};
+    assign udp_src_port_word = {16'h0, udp_header[0], udp_header[1]};
+    assign udp_dst_port_word = {16'h0, udp_header[2], udp_header[3]};
+
+    wire [31:0] sample_idx_lsb_word;
+    wire [31:0] sample_idx_msb_word;
+
+    assign sample_idx_lsb_word = sample_idx_offset[31:0];
+    assign sample_idx_msb_word = sample_idx_offset[63:32];
+
+    //////////////////////////////////////////////////////////////////////////
+    // AXI4-Lite handshake state
+    //
+    // AW and W are accepted independently and held until a single register
+    // write can be committed. BVALID stays asserted until the master accepts
+    // the response. The read channel accepts one address at a time and holds
+    // RVALID/RDATA stable until RREADY.
+    //////////////////////////////////////////////////////////////////////////
+
+    reg [C_S00_AXI_ADDR_WIDTH-1:0] pending_aw_addr;
+    reg pending_aw;
+    reg [C_S00_AXI_DATA_WIDTH-1:0] pending_w_data;
+    reg [(C_S00_AXI_DATA_WIDTH/8)-1:0] pending_w_strb;
+    reg pending_w;
+    reg bvalid_reg;
+    reg rvalid_reg;
+    reg [C_S00_AXI_ADDR_WIDTH-1:0] araddr_latch;
+    wire write_commit = pending_aw && pending_w && !bvalid_reg;
+
+    wire [31:0] merged_ctrl;
+    wire [31:0] merged_freq_idx;
+    wire [31:0] merged_sample_idx_lsb;
+    wire [31:0] merged_sample_idx_msb;
+    wire [31:0] merged_sample_rate_num_lsb;
+    wire [31:0] merged_sample_rate_num_msb;
+    wire [31:0] merged_sample_rate_den_lsb;
+    wire [31:0] merged_sample_rate_den_msb;
+    wire [31:0] merged_eth_dst_mac_lsb;
+    wire [31:0] merged_eth_dst_mac_msb;
+    wire [31:0] merged_ip_src;
+    wire [31:0] merged_ip_dst;
+    wire [31:0] merged_udp_src_port;
+    wire [31:0] merged_udp_dst_port;
+
+    assign merged_ctrl            = apply_wstrb(ctrl_word, pending_w_data, pending_w_strb);
+    assign merged_freq_idx        = apply_wstrb(frequency_idx, pending_w_data, pending_w_strb);
+    assign merged_sample_idx_lsb  = apply_wstrb(sample_idx_lsb_word, pending_w_data, pending_w_strb);
+    assign merged_sample_idx_msb  = apply_wstrb(sample_idx_msb_word, pending_w_data, pending_w_strb);
+    assign merged_sample_rate_num_lsb = apply_wstrb(sample_rate_numerator[31:0], pending_w_data, pending_w_strb);
+    assign merged_sample_rate_num_msb = apply_wstrb(sample_rate_numerator[63:32], pending_w_data, pending_w_strb);
+    assign merged_sample_rate_den_lsb = apply_wstrb(sample_rate_denominator[31:0], pending_w_data, pending_w_strb);
+    assign merged_sample_rate_den_msb = apply_wstrb(sample_rate_denominator[63:32], pending_w_data, pending_w_strb);
+    assign merged_eth_dst_mac_lsb = apply_wstrb(eth_dst_mac_lsb_word, pending_w_data, pending_w_strb);
+    assign merged_eth_dst_mac_msb = apply_wstrb(eth_dst_mac_msb_word, pending_w_data, pending_w_strb);
+    assign merged_ip_src          = apply_wstrb(ip_src_word, pending_w_data, pending_w_strb);
+    assign merged_ip_dst          = apply_wstrb(ip_dst_word, pending_w_data, pending_w_strb);
+    assign merged_udp_src_port    = apply_wstrb(udp_src_port_word, pending_w_data, pending_w_strb);
+    assign merged_udp_dst_port    = apply_wstrb(udp_dst_port_word, pending_w_data, pending_w_strb);
+
+    assign s00_axi_awready = !pending_aw && !bvalid_reg;
+    assign s00_axi_wready  = !pending_w  && !bvalid_reg;
+    assign s00_axi_arready = !rvalid_reg;
+    assign s00_axi_bvalid  = bvalid_reg;
+
+    // AW channel: accept and latch address independently
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
+        if (!s00_axi_aresetn) begin
+            pending_aw_addr <= {C_S00_AXI_ADDR_WIDTH{1'b0}};
+            pending_aw      <= 1'b0;
+        end else begin
+            if (s00_axi_awvalid && s00_axi_awready) begin
+                pending_aw_addr <= s00_axi_awaddr;
+                pending_aw      <= 1'b1;
+            end else if (bvalid_reg && s00_axi_bready) begin
+                pending_aw      <= 1'b0;
+            end
+        end
+    end
+
+    // W channel: accept and latch data/strb independently
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
+        if (!s00_axi_aresetn) begin
+            pending_w_data <= {C_S00_AXI_DATA_WIDTH{1'b0}};
+            pending_w_strb <= {(C_S00_AXI_DATA_WIDTH/8){1'b0}};
+            pending_w      <= 1'b0;
+        end else begin
+            if (s00_axi_wvalid && s00_axi_wready) begin
+                pending_w_data <= s00_axi_wdata;
+                pending_w_strb <= s00_axi_wstrb;
+                pending_w      <= 1'b1;
+            end else if (bvalid_reg && s00_axi_bready) begin
+                pending_w      <= 1'b0;
+            end
+        end
+    end
+
+    // B channel: assert BVALID on write commit, hold until BREADY
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
+        if (!s00_axi_aresetn) begin
+            bvalid_reg <= 1'b0;
+        end else begin
+            if (write_commit) begin
+                bvalid_reg <= 1'b1;
+            end else if (bvalid_reg && s00_axi_bready) begin
+                bvalid_reg <= 1'b0;
+            end
+        end
+    end
 
     wire pps_detect_s00;
     signal_clock_sync pps_detect_sync (
@@ -894,162 +1053,135 @@ module adc_to_udp_stream_v1_0 #
         .signal_clk1(pps_detect_s00)
     );
 
-    wire received_counter_m00;
-    signal_clock_sync received_counter_sync (
-        .clk1_in(m00_axis_aclk),
-        .signal_clk0(received_counter_s01),
-        .signal_clk1(received_counter_m00)
-    );
-
-    // Write Logic
-    always @(posedge s00_axi_aclk) begin
+    // Register write side effects. Read-only and unsupported offsets complete
+    // with an OKAY write response but leave writable state unchanged.
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
         if (~s00_axi_aresetn) begin
-            eth_dst_mac[0] = 8'hFF;
-            eth_dst_mac[1] = 8'hFF;
-            eth_dst_mac[2] = 8'hFF;
-            eth_dst_mac[3] = 8'hFF;
-            eth_dst_mac[4] = 8'hFF;
-            eth_dst_mac[5] = 8'hFF; // Broadcast MAC address
-            eth_dst_mac_lsb[0] = 8'h00;
-            eth_dst_mac_lsb[1] = 8'h00;
-            eth_dst_mac_lsb[2] = 8'h00;
-            eth_dst_mac_lsb[3] = 8'h00;
-            sample_rate_numerator[63:0] = 64'd1228800000; // Default 1.2288Gsps
-            sample_rate_denominator[63:0] = 64'd16; // Default 16x divisor
-            frequency_idx[31:0] = 32'd0;
-        end else if (s00_axi_awvalid && s00_axi_wvalid) begin
-            // Handle AXI write logic
-            case (s00_axi_awaddr)
-                32'h0000_0000: begin 
-                    user_reset_s00 <= s00_axi_wdata[0];
-                    enable_next_pps_s00 <= s00_axi_wdata[1];
-                end
-                32'h0000_0004: frequency_idx[31:0] <= s00_axi_wdata[31:0];
-                32'h0000_000C: begin
-                    // Dest MAC LSB
-                    eth_dst_mac_lsb[3] <= s00_axi_wdata[7:0];
-                    eth_dst_mac_lsb[2] <= s00_axi_wdata[15:8];
-                    eth_dst_mac_lsb[1] <= s00_axi_wdata[23:16];
-                    eth_dst_mac_lsb[0] <= s00_axi_wdata[31:24];
-                end
-                32'h0000_0010: begin 
-                    // Dest MAC MSB - Update header
-                    eth_dst_mac[1] <= s00_axi_wdata[7:0];
-                    eth_dst_mac[0] <= s00_axi_wdata[15:8];
-
-                    eth_dst_mac[2] <= eth_dst_mac_lsb[0];
-                    eth_dst_mac[3] <= eth_dst_mac_lsb[1];
-                    eth_dst_mac[4] <= eth_dst_mac_lsb[2];
-                    eth_dst_mac[5] <= eth_dst_mac_lsb[3];
-                end
-                32'h0000_0014: begin 
-                    // Source IP
-                    ip_header[15][7:0] <= s00_axi_wdata[7:0];
-                    ip_header[14][7:0] <= s00_axi_wdata[15:8];
-                    ip_header[13][7:0] <= s00_axi_wdata[23:16]; 
-                    ip_header[12][7:0] <= s00_axi_wdata[31:24]; 
-                end
-                32'h0000_0018: begin 
-                    // Destination IP
-                    ip_header[19][7:0] <= s00_axi_wdata[7:0];    
-                    ip_header[18][7:0] <= s00_axi_wdata[15:8];
-                    ip_header[17][7:0] <= s00_axi_wdata[23:16];
-                    ip_header[16][7:0] <= s00_axi_wdata[31:24];  
-                end
-                32'h0000_001C: begin 
-                    // Source Port
-                    udp_header[1][7:0] <= s00_axi_wdata[7:0];
-                    udp_header[0][7:0] <= s00_axi_wdata[15:8];
-                end
-                32'h0000_0020: begin 
-                    // Destination Port
-                    udp_header[3][7:0] <= s00_axi_wdata[7:0];
-                    udp_header[2][7:0] <= s00_axi_wdata[15:8];
-                end
-                32'h0000_0024: begin 
-                    sample_idx_offset[31:0] <= s00_axi_wdata[31:0];
-                end
-                32'h0000_0028: begin 
-                    sample_idx_offset[63:32] <= s00_axi_wdata[31:0];
-                end
-                32'h0000_0030: begin 
-                    sample_rate_numerator[31:0] <= s00_axi_wdata[31:0];
-                end
-                32'h0000_0034: begin 
-                    sample_rate_numerator[63:32] <= s00_axi_wdata[31:0];
-                end
-                32'h0000_0038: begin 
-                    sample_rate_denominator[31:0] <= s00_axi_wdata[31:0];
-                end
-                32'h0000_003C: begin 
-                    sample_rate_denominator[63:32] <= s00_axi_wdata[31:0];
-                end
-                default: begin
-                    // Do nothing
-                end
-            endcase
-        end 
-
-        // Set user reset after pps_detect is triggered
-        if (pps_detect_s00 && enable_next_pps_s00) begin
-            user_reset_s00 <= 1'b0;
-            enable_next_pps_s00 = 1'b0;
-        end
-    end
-
-    // AXI4 Read Data (output the register value as 32-bit)
-    always @(posedge s00_axi_aclk) begin
-        if (~s00_axi_aresetn) begin
-            s00_axi_rdata <= 32'b0;
-        end else if (s00_axi_arvalid && !s00_axi_rvalid) begin
-            case (s00_axi_araddr)
-                32'h0000_0000: s00_axi_rdata = {30'h0, enable_next_pps_s00, user_reset_s00}; 
-                32'h0000_0004: s00_axi_rdata = frequency_idx;
-                32'h0000_0008: s00_axi_rdata = received_counter_s01;           
-                32'h0000_000C: begin
-                    s00_axi_rdata = {eth_dst_mac[2], eth_dst_mac[3], eth_dst_mac[4], eth_dst_mac[5]};
-                end
-                32'h0000_0010: begin 
-                    s00_axi_rdata = {8'b0, 8'b0, eth_dst_mac[0], eth_dst_mac[1]};
-                end
-                32'h0000_0014: begin 
-                    // Source IP
-                    s00_axi_rdata = {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
-                end
-                32'h0000_0018: begin 
-                    // Destination IP
-                    s00_axi_rdata = {ip_header[16], ip_header[17], ip_header[18], ip_header[19]};
-                end
-                32'h0000_001C: begin 
-                    // Source Port
-                    s00_axi_rdata = {8'b0, 8'b0, udp_header[0], udp_header[1]};
-                end
-                32'h0000_0020: begin 
-                    // Destination Port
-                    s00_axi_rdata = {8'b0, 8'b0, udp_header[2], udp_header[3]};
-                end
-                32'h0000_0024: s00_axi_rdata = sample_idx_offset[31:0];
-                32'h0000_0028: s00_axi_rdata = sample_idx_offset[63:32];
-                32'h0000_002C: s00_axi_rdata = pps_count[31:0];
-                32'h0000_0030: s00_axi_rdata = sample_rate_numerator[31:0];
-                32'h0000_0034: s00_axi_rdata = sample_rate_numerator[63:32];
-                32'h0000_0038: s00_axi_rdata = sample_rate_denominator[31:0];
-                32'h0000_003C: s00_axi_rdata = sample_rate_denominator[63:32];
-                default: s00_axi_rdata = 32'b0;
-            endcase
-        end
-    end
-
-    // AXI4 Read Data Valid
-    reg rvalid_reg;
-    always @(posedge s00_axi_aclk) begin
-        if (~s00_axi_aresetn) begin
-            rvalid_reg <= 1'b0;
+            eth_dst_mac[0] <= 8'hFF;
+            eth_dst_mac[1] <= 8'hFF;
+            eth_dst_mac[2] <= 8'hFF;
+            eth_dst_mac[3] <= 8'hFF;
+            eth_dst_mac[4] <= 8'hFF;
+            eth_dst_mac[5] <= 8'hFF;
+            eth_dst_mac_lsb[0] <= 8'h00;
+            eth_dst_mac_lsb[1] <= 8'h00;
+            eth_dst_mac_lsb[2] <= 8'h00;
+            eth_dst_mac_lsb[3] <= 8'h00;
+            sample_rate_numerator[63:0] <= 64'd1228800000;
+            sample_rate_denominator[63:0] <= 64'd16;
+            frequency_idx[31:0] <= 32'd0;
+            user_reset_s00 <= 1'b1;
+            enable_next_pps_s00 <= 1'b0;
         end else begin
-            rvalid_reg <= s00_axi_arvalid && !rvalid_reg && s00_axi_rready;
+            if (write_commit) begin
+                case (pending_aw_addr[6:0])
+                    REG_CTRL: begin
+                        user_reset_s00 <= merged_ctrl[0];
+                        enable_next_pps_s00 <= merged_ctrl[1];
+                    end
+                    REG_FREQUENCY_IDX: begin
+                        frequency_idx <= merged_freq_idx;
+                    end
+                    REG_ETH_DST_MAC_LSB: begin
+                        eth_dst_mac_lsb[0] <= merged_eth_dst_mac_lsb[31:24];
+                        eth_dst_mac_lsb[1] <= merged_eth_dst_mac_lsb[23:16];
+                        eth_dst_mac_lsb[2] <= merged_eth_dst_mac_lsb[15:8];
+                        eth_dst_mac_lsb[3] <= merged_eth_dst_mac_lsb[7:0];
+                    end
+                    REG_ETH_DST_MAC_MSB: begin
+                        eth_dst_mac[0] <= merged_eth_dst_mac_msb[15:8];
+                        eth_dst_mac[1] <= merged_eth_dst_mac_msb[7:0];
+                        eth_dst_mac[2] <= eth_dst_mac_lsb[0];
+                        eth_dst_mac[3] <= eth_dst_mac_lsb[1];
+                        eth_dst_mac[4] <= eth_dst_mac_lsb[2];
+                        eth_dst_mac[5] <= eth_dst_mac_lsb[3];
+                    end
+                    REG_IP_SRC_ADDR: begin
+                        ip_header[12] <= merged_ip_src[31:24];
+                        ip_header[13] <= merged_ip_src[23:16];
+                        ip_header[14] <= merged_ip_src[15:8];
+                        ip_header[15] <= merged_ip_src[7:0];
+                    end
+                    REG_IP_DST_ADDR: begin
+                        ip_header[16] <= merged_ip_dst[31:24];
+                        ip_header[17] <= merged_ip_dst[23:16];
+                        ip_header[18] <= merged_ip_dst[15:8];
+                        ip_header[19] <= merged_ip_dst[7:0];
+                    end
+                    REG_IP_SRC_PORT: begin
+                        udp_header[0] <= merged_udp_src_port[15:8];
+                        udp_header[1] <= merged_udp_src_port[7:0];
+                    end
+                    REG_IP_DST_PORT: begin
+                        udp_header[2] <= merged_udp_dst_port[15:8];
+                        udp_header[3] <= merged_udp_dst_port[7:0];
+                    end
+                    REG_SAMPLE_IDX_OFFSET_LSB: begin
+                        sample_idx_offset[31:0] <= merged_sample_idx_lsb;
+                    end
+                    REG_SAMPLE_IDX_OFFSET_MSB: begin
+                        sample_idx_offset[63:32] <= merged_sample_idx_msb;
+                    end
+                    REG_SAMPLE_RATE_NUM_LSB: begin
+                        sample_rate_numerator[31:0] <= merged_sample_rate_num_lsb;
+                    end
+                    REG_SAMPLE_RATE_NUM_MSB: begin
+                        sample_rate_numerator[63:32] <= merged_sample_rate_num_msb;
+                    end
+                    REG_SAMPLE_RATE_DEN_LSB: begin
+                        sample_rate_denominator[31:0] <= merged_sample_rate_den_lsb;
+                    end
+                    REG_SAMPLE_RATE_DEN_MSB: begin
+                        sample_rate_denominator[63:32] <= merged_sample_rate_den_msb;
+                    end
+                    default: begin
+                    end
+                endcase
+            end
+
+            if (pps_detect_s00 && enable_next_pps_s00) begin
+                user_reset_s00 <= 1'b0;
+                enable_next_pps_s00 <= 1'b0;
+            end
         end
     end
 
     assign s00_axi_rvalid = rvalid_reg;
+
+    // Register readback mux. The selected data is captured when AR handshakes
+    // and remains stable while the read response is pending.
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
+        if (!s00_axi_aresetn) begin
+            araddr_latch <= {C_S00_AXI_ADDR_WIDTH{1'b0}};
+            s00_axi_rdata <= 32'h0;
+            rvalid_reg <= 1'b0;
+        end else begin
+            if (rvalid_reg && s00_axi_rready) begin
+                rvalid_reg <= 1'b0;
+            end else if (s00_axi_arvalid && s00_axi_arready) begin
+                araddr_latch <= s00_axi_araddr;
+                rvalid_reg <= 1'b1;
+                case (s00_axi_araddr[6:0])
+                    REG_CTRL: s00_axi_rdata <= {30'h0, enable_next_pps_s00, user_reset_s00};
+                    REG_FREQUENCY_IDX: s00_axi_rdata <= frequency_idx;
+                    REG_RECEIVED_COUNTER: s00_axi_rdata <= received_counter_s01;
+                    REG_ETH_DST_MAC_LSB: s00_axi_rdata <= {eth_dst_mac[2], eth_dst_mac[3], eth_dst_mac[4], eth_dst_mac[5]};
+                    REG_ETH_DST_MAC_MSB: s00_axi_rdata <= {16'h0, eth_dst_mac[0], eth_dst_mac[1]};
+                    REG_IP_SRC_ADDR: s00_axi_rdata <= {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
+                    REG_IP_DST_ADDR: s00_axi_rdata <= {ip_header[16], ip_header[17], ip_header[18], ip_header[19]};
+                    REG_IP_SRC_PORT: s00_axi_rdata <= {16'h0, udp_header[0], udp_header[1]};
+                    REG_IP_DST_PORT: s00_axi_rdata <= {16'h0, udp_header[2], udp_header[3]};
+                    REG_SAMPLE_IDX_OFFSET_LSB: s00_axi_rdata <= sample_idx_offset[31:0];
+                    REG_SAMPLE_IDX_OFFSET_MSB: s00_axi_rdata <= sample_idx_offset[63:32];
+                    REG_PPS_COUNTER: s00_axi_rdata <= pps_count[31:0];
+                    REG_SAMPLE_RATE_NUM_LSB: s00_axi_rdata <= sample_rate_numerator[31:0];
+                    REG_SAMPLE_RATE_NUM_MSB: s00_axi_rdata <= sample_rate_numerator[63:32];
+                    REG_SAMPLE_RATE_DEN_LSB: s00_axi_rdata <= sample_rate_denominator[31:0];
+                    REG_SAMPLE_RATE_DEN_MSB: s00_axi_rdata <= sample_rate_denominator[63:32];
+                    default: s00_axi_rdata <= 32'h0;
+                endcase
+            end
+        end
+    end
 
 endmodule
