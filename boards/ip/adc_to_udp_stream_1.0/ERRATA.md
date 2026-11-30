@@ -33,3 +33,46 @@ Do not rely on S01 for:
 - AXI4-Stream compliance checks that require every accepted S01 beat to appear in the M00 packet payload.
 
 If the upstream source cannot tolerate dropped beats, add buffering, gating, or a protocol adapter outside this IP. Treat `s01_axis_tready` as a source-advance signal, not as a confirmed-storage signal.
+
+# Ping-Pong FIFO Overflow Is Not Flagged
+
+## Affected Logic
+
+- IP: `adc_to_udp_stream`
+- HDL: `hdl/adc_to_udp_stream_v1_0.v`
+- Instances: `fifo_0_inst`, `fifo_1_inst` (`xpm_fifo_async`, 2048 x 64 bits)
+- Affected signals: the FIFOs' `overflow` outputs are not connected
+
+## Behavior
+
+Each S01 fill writes one packet (1024 beats, `prog_full`) into one FIFO while
+the other is read out on M00. If a FIFO is still being drained when the
+other FIFO fills, writes continue into the full FIFO and `xpm_fifo_async`
+drops beats once it is full. Nothing records the drop: there is no status
+bit, and `sample_idx` is derived from the packet count, so the dropped
+samples appear as a silent discontinuity in the payload data.
+
+## Why It Does Not Occur in the RFSoC4x2 Design
+
+- Fill rate: 64 bits at the RFADC clock (38.4 MHz), so one 1024-beat fill
+  takes 26.7 us.
+- Drain rate: 64 bits at the Ethernet TX clock (156.25 MHz), so one
+  1038-beat packet takes 6.6 us when `m00_axis_tready` is high.
+- Each M00 output feeds a packet-mode `axis_data_fifo` that is 8192 beats
+  deep (about 7.9 packets) before the 4-input `axis_switch` and the 10G MAC.
+
+The internal FIFO therefore drains about four times faster than it fills,
+and only stalls when its downstream `axis_data_fifo` is full. That requires
+the 10G link to fall behind for a sustained period. With all four channels
+enabled the link carries about 9.99 Gb/s: four frames every 26.7 us, each
+8298 bytes plus the 4-byte FCS, 8-byte preamble and 12-byte inter-frame gap
+(8322 bytes on the wire). That is 99.9% of the 10 Gb/s line rate:
+sustainable while the MAC runs at line rate, with the packet FIFOs absorbing
+short arbitration gaps, but with almost no long-term margin.
+
+## Integration Guidance
+
+- Do not raise the per-channel sample rate, add channels to the same link,
+  or reduce the downstream FIFO depth without re-checking this budget.
+- If any of those change, connect the `overflow` outputs to a sticky status
+  bit readable over AXI before relying on payload continuity.

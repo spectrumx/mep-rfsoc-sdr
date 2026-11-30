@@ -509,7 +509,10 @@ module adc_to_udp_stream_axis_tb;
                 m00_axis_tready <= 1'b1;
             end
         end else begin
-            m00_axis_tready <= 1'b1;
+            // Packet 3 uses a TVALID-first sink: TREADY only follows an
+            // observed TVALID. AXI4-Stream requires the master not to wait
+            // for TREADY before asserting TVALID, so this must not deadlock.
+            m00_axis_tready <= (packet_index == 3) ? m00_axis_tvalid : 1'b1;
             if (!header_stall_done && (packet_index == 1) && (beat_count == 2)) begin
                 header_stall_done <= 1;
                 start_m00_stall("Ethernet/IP/UDP header", 4);

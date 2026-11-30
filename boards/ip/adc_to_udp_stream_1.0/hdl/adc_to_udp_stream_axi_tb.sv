@@ -595,6 +595,16 @@ module adc_to_udp_stream_axi_tb;
 
         $display("Step 14 S01 counter CDC checks completed.");
 
+        // ---------------------------------------------------------------
+        // Step 15: destination-MAC MSB-only commit after reset keeps the
+        // low four bytes at the broadcast default (staged LSB resets to FF).
+        // ---------------------------------------------------------------
+        pulse_s00_reset("Step 15 reset before MSB-only MAC write");
+        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "Step 15 MAC LSB default after reset");
+        axi_write_same_cycle(REG_ETH_DST_MAC_MSB, 32'h0000_3344, 4'hF);
+        expect_read(REG_ETH_DST_MAC_MSB, 32'h0000_3344, "Step 15 MAC MSB after MSB-only commit");
+        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "Step 15 MAC LSB unchanged by MSB-only commit");
+        $display("Step 15 MAC staging reset checks completed.");
 
         // Final pass/fail
         if (total_failures == 0) begin

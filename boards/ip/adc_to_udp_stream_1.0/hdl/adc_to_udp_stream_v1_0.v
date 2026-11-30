@@ -926,7 +926,11 @@ module adc_to_udp_stream_v1_0 #
 
     reg udp_packet_axis_valid;
     wire udp_packet_axis_tvalid = udp_packet_axis_valid && capture_enable_m00;
-    wire m00_axis_can_load = m00_axis_tready;
+    // AXI4-Stream: the output register (and the FSM and FIFO reads that feed
+    // it) may advance whenever it is not holding a presented beat. TVALID
+    // therefore never waits for TREADY, and a held beat stays stable until
+    // TREADY accepts it.
+    wire m00_axis_can_load = m00_axis_tready || !udp_packet_axis_tvalid;
 
     always @(posedge m00_axis_aclk or negedge m00_axis_aresetn) begin
         if (~m00_axis_aresetn || user_reset_m00) begin
@@ -1209,10 +1213,12 @@ module adc_to_udp_stream_v1_0 #
             eth_dst_mac[3] <= 8'hFF;
             eth_dst_mac[4] <= 8'hFF;
             eth_dst_mac[5] <= 8'hFF;
-            eth_dst_mac_lsb[0] <= 8'h00;
-            eth_dst_mac_lsb[1] <= 8'h00;
-            eth_dst_mac_lsb[2] <= 8'h00;
-            eth_dst_mac_lsb[3] <= 8'h00;
+            // Staged LSB resets to the live broadcast value, so committing an
+            // MSB-only write keeps the low four bytes at FF instead of 00.
+            eth_dst_mac_lsb[0] <= 8'hFF;
+            eth_dst_mac_lsb[1] <= 8'hFF;
+            eth_dst_mac_lsb[2] <= 8'hFF;
+            eth_dst_mac_lsb[3] <= 8'hFF;
             sample_rate_numerator[63:0] <= 64'd1228800000;
             sample_rate_denominator[63:0] <= 64'd16;
             frequency_idx[31:0] <= 32'd0;
