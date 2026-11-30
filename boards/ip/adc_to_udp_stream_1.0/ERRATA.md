@@ -54,21 +54,23 @@ samples appear as a silent discontinuity in the payload data.
 
 ## Why It Does Not Occur in the RFSoC4x2 Design
 
-- Fill rate: 64 bits at the RFADC clock (38.4 MHz), so one 1024-beat fill
-  takes 26.7 us.
+- Fill rate: 64 bits at the RFADC fabric clock. The Python control
+  reprograms the ADC PLLs to 1024 MS/s at startup (`set_adc_nco`), which
+  makes that clock 32 MHz, so one 1024-beat fill takes 32 us. (The block
+  design's build-time default, 1.2288 GS/s, would give 38.4 MHz and 26.7 us.)
 - Drain rate: 64 bits at the Ethernet TX clock (156.25 MHz), so one
   1038-beat packet takes 6.6 us when `m00_axis_tready` is high.
 - Each M00 output feeds a packet-mode `axis_data_fifo` that is 8192 beats
   deep (about 7.9 packets) before the 4-input `axis_switch` and the 10G MAC.
 
-The internal FIFO therefore drains about four times faster than it fills,
+The internal FIFO therefore drains about five times faster than it fills,
 and only stalls when its downstream `axis_data_fifo` is full. That requires
 the 10G link to fall behind for a sustained period. With all four channels
-enabled the link carries about 9.99 Gb/s: four frames every 26.7 us, each
-8298 bytes plus the 4-byte FCS, 8-byte preamble and 12-byte inter-frame gap
-(8322 bytes on the wire). That is 99.9% of the 10 Gb/s line rate:
-sustainable while the MAC runs at line rate, with the packet FIFOs absorbing
-short arbitration gaps, but with almost no long-term margin.
+enabled the link carries four frames every 32 us, each 8298 bytes plus the
+4-byte FCS, 8-byte preamble and 12-byte inter-frame gap (8322 bytes on the
+wire): about 8.3 Gb/s, or 83% of the 10 Gb/s line rate. At the build-time
+default rate the same traffic would need 99.9% of line rate, with almost no
+margin.
 
 ## Integration Guidance
 
