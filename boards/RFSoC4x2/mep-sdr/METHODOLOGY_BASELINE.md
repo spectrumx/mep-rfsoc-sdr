@@ -4,9 +4,10 @@ Triage of the `report_methodology`, `report_drc` and `report_cdc` rows that a
 clean `make build` produces (`mep-sdr.runs/impl_1/step5_reports/`). Each row
 is either accepted with a reason, or points to the item that tracks it.
 
-Baseline build: 2026-11-30, before the adc_to_udp_stream timestamp/CDC fixes.
-Re-check the counts after every release build; a new rule or a higher count
-needs triage before release.
+Baseline build: 2026-11-30, with the adc_to_udp_stream timestamp fix and the
+Tier A clock-domain fixes. Timing met (WNS 1.703 ns, WHS 0.010 ns). Re-check
+the counts after every release build; a new rule or a higher count needs
+triage before release.
 
 ## Accepted
 
@@ -26,28 +27,37 @@ needs triage before release.
 | PLCK-58 | 1 | H2 | AJ13 legacy BUFG; kept until Step 9.3 of the PPS rollout. |
 | CLKC-56 | 1 | H4 | Clock wizard fed by the PS PL clock BUFG without a LOC. |
 | TIMING-4, TIMING-27 | 1, 1 | H4 | Clock wizard input defined as a primary clock. |
-| TIMING-24 | 22 | H3b | XPM `set_max_delay -datapath_only` overridden by the `-setup` false paths in `constraints.xdc`. |
-| TIMING-28 | 4 | H3a | Auto-derived `txoutclk_out[0]` referenced by name; fixed by referencing its source pin. |
-| TIMING-17 | 512 | H1 | Timestamp registers clocked by a data signal; fixed by synchronous capture. |
-| TIMING-9, TIMING-10 | 1, 1 | F6 | adc_to_udp_stream clock-domain crossings; see below. |
-| CDC-1, CDC-2, CDC-10, CDC-13 | 936, 4, 4, 232 | F6 | Almost all in adc_to_udp_stream; see below. |
-| `UNDEFINED` MTBF | rows | H8 | Vivado reports `ZERO*` toggle rates on status synchronizers. |
+| TIMING-24 | 38 | H3b | XPM `set_max_delay -datapath_only` constraints (FIFOs and the handshakes) overridden by the `-setup` false paths in `constraints.xdc`. |
+| TIMING-9 | 1 | F6 | Remaining adc_to_udp_stream crossings; see below. |
+| CDC-1, CDC-13 | 1172, 192 | F6 | Almost all in adc_to_udp_stream; see below. |
+| `UNDEFINED` MTBF | 424 rows | H8 | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers; worst finite MTBF 1.56e+87 years. |
+
+Cleared by the 2026-11-30 fixes: TIMING-17 (512, H1), TIMING-28 (4, H3a),
+TIMING-10 (1) and CDC-2 (4) (`ASYNC_REG`), and the adc_to_udp_stream CDC-10
+rows.
 
 ## Not accepted: adc_to_udp_stream clock-domain crossings (F6)
 
-`report_cdc` lists 936 CDC-1 (1-bit unknown CDC circuitry) and 232 CDC-13
-(CDC on a non-FD primitive) critical rows. Nearly all are inside the four
-`adc_to_udp_stream` instances:
+Fixed (Tier A): each FIFO's `rst_busy` flags are now checked only in their
+own domain, `reset_clock_sync` is a true two-flop synchronizer, both
+synchronizer modules carry `ASYNC_REG`, `capture_enable_s01` is registered
+before its synchronizer, the FIFO `empty` flags are synchronized before the
+S01 drain-reset logic, and `pps_clock_count` reaches the header through a
+handshake.
 
-- Each FIFO's write-side and read-side `rst_busy` flags are ORed into
-  `fifo_*_rst_busy_s01`, which gates both the S01 write enable and the M00
-  read enable (`fifo_*_inst` rows, about 225 per instance). The RTL also
-  reads `prog_full` in the M00 domain and `empty` in the S01 domain without
-  synchronization.
+Still open. The CDC-1/CDC-13 count counts endpoints, not distinct crossings,
+and nearly all remaining endpoints trace to two root causes:
+
+- Ping-pong select: `buffer_select_s01` combines the S01 `prog_full` with
+  `fifo_0_full_reg_s01`, a register in the M00 domain, and the M00 side reads
+  `prog_full` directly. The select drives both FIFO write enables and the
+  packet-timestamp capture, so one unsynchronized signal reaches several
+  hundred endpoints per instance. The exact switch cycle sets how many beats
+  each fill gets, so this needs a redesign rather than an added
+  synchronizer.
 - The M00 packet builder reads AXI-written header fields (`ip_header`,
   `eth_dst_mac`, `udp_header`) directly from the S00 domain.
-- `capture_enable_s01` and `user_reset` are combined before
-  `signal_clock_sync`, which has no `ASYNC_REG` (CDC-2, CDC-10, TIMING-10).
 
-These are design defects, not accepted baseline. They are tracked as F6 in
-the cleanup plan.
+Also open (small timing shifts, need a hardware PPS-alignment check):
+`pps_detect_sync` is clocked by `m00_axis_aclk` but consumed in S00, and the
+raw `pps_comp` input is used after a single flop.

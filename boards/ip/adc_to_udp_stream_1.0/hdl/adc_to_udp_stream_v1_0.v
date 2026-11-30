@@ -312,6 +312,23 @@ module adc_to_udp_stream_v1_0 #
         fifo_1_empty_latched = 1'b0;
     end
 
+    // The FIFO empty flags are read-side (M00) outputs; synchronize them into
+    // S01 before the drain-reset logic uses them.
+    wire fifo_0_empty_s01;
+    wire fifo_1_empty_s01;
+
+    signal_clock_sync fifo_0_empty_sync (
+        .clk1_in(s01_axis_aclk),
+        .signal_clk0(fifo_0_empty),
+        .signal_clk1(fifo_0_empty_s01)
+    );
+
+    signal_clock_sync fifo_1_empty_sync (
+        .clk1_in(s01_axis_aclk),
+        .signal_clk0(fifo_1_empty),
+        .signal_clk1(fifo_1_empty_s01)
+    );
+
     always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
         if (!s01_axis_aresetn || user_reset_s01) begin
             received_counter_s01 <= 0;
@@ -328,16 +345,16 @@ module adc_to_udp_stream_v1_0 #
             fifo_0_rst_busy_latched_s01 <= fifo_0_rst_busy_s01;
             fifo_1_rst_busy_latched_s01 <= fifo_1_rst_busy_s01;
 
-            fifo_0_empty_latched <= fifo_0_empty;
-            fifo_1_empty_latched <= fifo_1_empty;
+            fifo_0_empty_latched <= fifo_0_empty_s01;
+            fifo_1_empty_latched <= fifo_1_empty_s01;
 
-            if (!fifo_0_empty_latched && fifo_0_empty) begin
+            if (!fifo_0_empty_latched && fifo_0_empty_s01) begin
                 fifo_0_reset <= 1;
             end else if(fifo_0_reset) begin
                 fifo_0_reset <= 0;
             end
 
-            if (!fifo_1_empty_latched && fifo_1_empty) begin
+            if (!fifo_1_empty_latched && fifo_1_empty_s01) begin
                 fifo_1_reset <= 1;
             end else if(fifo_1_reset) begin
                 fifo_1_reset <= 0;
@@ -347,8 +364,10 @@ module adc_to_udp_stream_v1_0 #
 
     // When full select other buffer
     assign buffer_select_s01 = fifo_0_full_s01 | fifo_0_full_reg_s01;
-    assign fifo_0_rst_busy_s01 = fifo_0_wr_rst_busy || fifo_0_rd_rst_busy;
-    assign fifo_1_rst_busy_s01 = fifo_1_wr_rst_busy || fifo_1_rd_rst_busy;
+    // Each side checks only its own domain's reset-busy flag: writes (S01)
+    // wait for wr_rst_busy, reads (M00) wait for rd_rst_busy.
+    assign fifo_0_rst_busy_s01 = fifo_0_wr_rst_busy;
+    assign fifo_1_rst_busy_s01 = fifo_1_wr_rst_busy;
     assign fifo_0_rst_combined_s01 = fifo_0_rst_busy_s01 || fifo_0_rst_busy_latched_s01;
     assign fifo_1_rst_combined_s01 = fifo_1_rst_busy_s01 || fifo_1_rst_busy_latched_s01;
 
@@ -569,6 +588,43 @@ module adc_to_udp_stream_v1_0 #
         .dest_out(s01_counters_s00)
     );
 
+    // pps_clock_count (radio header pps_adc_clock) changes in S01 on each PPS
+    // edge; resample it continuously into M00 for the header snapshot.
+    reg [63:0] pps_clock_count_src_s01;
+    reg pps_clock_count_send_s01;
+    wire pps_clock_count_rcv_s01;
+    wire [63:0] pps_clock_count_m00;
+
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn) begin
+            pps_clock_count_src_s01 <= 64'h0;
+            pps_clock_count_send_s01 <= 1'b0;
+        end else if (!pps_clock_count_send_s01 && !pps_clock_count_rcv_s01) begin
+            pps_clock_count_src_s01 <= pps_clock_count;
+            pps_clock_count_send_s01 <= 1'b1;
+        end else if (pps_clock_count_send_s01 && pps_clock_count_rcv_s01) begin
+            pps_clock_count_send_s01 <= 1'b0;
+        end
+    end
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(64)
+    ) pps_clock_count_cdc (
+        .src_clk(s01_axis_aclk),
+        .src_in(pps_clock_count_src_s01),
+        .src_send(pps_clock_count_send_s01),
+        .src_rcv(pps_clock_count_rcv_s01),
+        .dest_clk(m00_axis_aclk),
+        .dest_req(),
+        .dest_ack(1'b0),
+        .dest_out(pps_clock_count_m00)
+    );
+
     xpm_fifo_async #(
         .FIFO_MEMORY_TYPE("block"),    // Use BRAM
         .ECC_MODE("no_ecc"),
@@ -767,14 +823,14 @@ module adc_to_udp_stream_v1_0 #
     assign radio_header[45] = write_en_clock_count[47:40];
     assign radio_header[46] = write_en_clock_count[55:48];
     assign radio_header[47] = write_en_clock_count[63:56];
-    assign radio_header[48] = pps_clock_count[7:0];
-    assign radio_header[49] = pps_clock_count[15:8];
-    assign radio_header[50] = pps_clock_count[23:16];
-    assign radio_header[51] = pps_clock_count[31:24];
-    assign radio_header[52] = pps_clock_count[39:32];
-    assign radio_header[53] = pps_clock_count[47:40];
-    assign radio_header[54] = pps_clock_count[55:48];
-    assign radio_header[55] = pps_clock_count[63:56];
+    assign radio_header[48] = pps_clock_count_m00[7:0];
+    assign radio_header[49] = pps_clock_count_m00[15:8];
+    assign radio_header[50] = pps_clock_count_m00[23:16];
+    assign radio_header[51] = pps_clock_count_m00[31:24];
+    assign radio_header[52] = pps_clock_count_m00[39:32];
+    assign radio_header[53] = pps_clock_count_m00[47:40];
+    assign radio_header[54] = pps_clock_count_m00[55:48];
+    assign radio_header[55] = pps_clock_count_m00[63:56];
     assign radio_header[56] = 8'd0;
     assign radio_header[57] = 8'd0;
     assign radio_header[58] = 8'd0;
@@ -918,9 +974,19 @@ module adc_to_udp_stream_v1_0 #
         .signal_clk1(update_packet_m00)
     );
 
+    // capture_enable_s01 is combinational (!user_reset_s01 || pps_detect_s01);
+    // register it so the synchronizer input comes straight from a flop.
+    reg capture_enable_q_s01;
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn)
+            capture_enable_q_s01 <= 1'b0;
+        else
+            capture_enable_q_s01 <= capture_enable_s01;
+    end
+
     signal_clock_sync capture_enable_sync (
         .clk1_in(m00_axis_aclk),
-        .signal_clk0(capture_enable_s01),
+        .signal_clk0(capture_enable_q_s01),
         .signal_clk1(capture_enable_m00)
     );
 
@@ -997,8 +1063,8 @@ module adc_to_udp_stream_v1_0 #
     end
 
     // Read FIFO data only when the M00 master can load a new output beat.
-    assign fifo_0_read_en = fifo_0_read_en_latched && start_payload && m00_axis_can_load && !fifo_0_rst_busy_s01;
-    assign fifo_1_read_en = fifo_1_read_en_latched && start_payload && m00_axis_can_load && !fifo_1_rst_busy_s01;
+    assign fifo_0_read_en = fifo_0_read_en_latched && start_payload && m00_axis_can_load && !fifo_0_rd_rst_busy;
+    assign fifo_1_read_en = fifo_1_read_en_latched && start_payload && m00_axis_can_load && !fifo_1_rd_rst_busy;
 
     always @(posedge m00_axis_aclk or negedge m00_axis_aresetn) begin
         if (~m00_axis_aresetn || user_reset_m00) begin
