@@ -14,8 +14,9 @@ module signal_clock_sync
     output wire signal_clk1
 );
 
-reg signal_sync1;
-reg signal_sync2;
+// ASYNC_REG keeps the two flops together and marks them as a synchronizer.
+(* ASYNC_REG = "TRUE" *) reg signal_sync1;
+(* ASYNC_REG = "TRUE" *) reg signal_sync2;
 
 initial begin
     signal_sync1 = 1'b0;

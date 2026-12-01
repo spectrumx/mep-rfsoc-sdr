@@ -1,6 +1,6 @@
 // function_gen_to_dac_rfdc_connectivity_tb.sv
 //
-// Step 3.2 package-level RFDC-facing connectivity check.
+// Package-level RFDC-facing connectivity check.
 // This test intentionally instantiates the packaged top-level port set and
 // connects M00_AXIS to an RFDC DAC input model with only tdata/tvalid/tready.
 `timescale 1ns/1ps
@@ -304,6 +304,7 @@ module function_gen_to_dac_rfdc_connectivity_tb;
         end
 
         $display("RFDC connectivity test PASSED");
+        $display("FUNCTION_GEN_TO_DAC_RFDC_CONNECTIVITY_PASS");
         $finish;
     end
 endmodule

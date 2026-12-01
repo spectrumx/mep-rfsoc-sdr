@@ -1,0 +1,1107 @@
+"""Shared RFSoC capture, TX, overlay, and register control.
+
+This module deliberately has no MQTT, TUI, or agent-protocol dependencies.
+Board-only imports are delayed until an overlay is actually constructed so
+parsing and protocol helpers can be tested on a development host.
+"""
+
+import fcntl
+import hashlib
+import importlib.resources
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from threading import RLock
+
+if __package__ in (None, ""):
+    import pps_sync_ctrl as pps
+else:
+    from . import pps_sync_ctrl as pps
+
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+BITFILE_NAME = "sdr_bitstream.bit"
+LOCK_FILE = os.path.join(os.sep, "var", "lock", "rfsoc.lock")
+
+ADC_SAMPLE_FREQUENCY_MHZ = 1024
+DAC_SAMPLE_FREQUENCY_MHZ = 1024
+ADC_DECIMATION = 16
+ADC_IF_MHZ = 1090
+OVERLAY_SETTLE_TIME_S = 5.0
+PPS_SYNC_ARM_TIMEOUT_S = 0.1
+
+ALL_CHANNELS = ("A", "B", "C", "D")
+
+TX_CHANNEL_CHOICES = ("A", "B", "A,B", "None")
+TX_WAVEFORM_SINE_COS = 1
+TX_BASEBAND_NYQUIST_MHZ = 32.0
+TX_MAX_AMPLITUDE_BINS = 8191
+TX_DEFAULT_PHASE = 0
+TX_DEFAULT_OFFSET = 0
+TX_DEFAULT_OFFSET_FREQ_MHZ = 0.0
+TX_FREQUENCY_REG_BITS = 32
+TX_CHANNEL_CONFIG = {
+    "A": {
+        "dac_tile": 2,
+        "dac_block": 0,
+        "function_generators": ("function_gen_to_dac_A",),
+    },
+    "B": {
+        "dac_tile": 0,
+        "dac_block": 0,
+        "function_generators": ("function_gen_to_dac_B",),
+    },
+}
+
+
+class Ctrl(Enum):
+    # adc_to_udp_stream REG_CTRL = {enable_next_pps, user_reset}.
+    CAPTURE = 0           # stream enabled
+    RESET = 1             # stream held in reset
+    CAPTURE_NEXT_PPS = 3  # held in reset until the next PPS clears both bits
+
+
+class CommandError(ValueError):
+    """A requested capture-control operation was malformed or unsupported."""
+
+
+class InstanceLockError(RuntimeError):
+    """The RFSoC process lock could not be acquired."""
+
+
+@dataclass
+class CaptureData:
+    state: str = "starting"
+    state_RX: str = "inactive"
+    state_TX: str = "inactive"
+    f_c_hz: float = 0.0
+    f_if_hz: float = 0.0
+    f_s: float = 0.0
+    pps_count: int = 0
+    pps_publish_interval_s: float = 0.0
+    pps_sync: object = None  # PPS sync controller status dict, or None
+    channels: tuple = field(default_factory=tuple)
+
+    # The service still stores these values here for wire compatibility. The
+    # shared control implementation never publishes MQTT messages itself.
+    mqtt_client: object = None
+    ol: object = None
+    accept_commands: bool = False
+    hardware_lock: RLock = field(default_factory=RLock, repr=False)
+
+    bitfile_path: object = None
+    clock_source: object = None
+
+    tx_enabled: bool = False
+    tx_channels: tuple = field(default_factory=tuple)
+    tx_center_freq: object = None
+    tx_offset_freq: float = TX_DEFAULT_OFFSET_FREQ_MHZ
+    tx_offset_freq_by_channel: dict = field(
+        default_factory=lambda: {
+            channel: TX_DEFAULT_OFFSET_FREQ_MHZ for channel in TX_CHANNEL_CONFIG
+        }
+    )
+    tx_amplitude_bins: int = 0
+    tx_amplitude_configured: bool = False
+
+
+def status_number(value):
+    # These fields were historically numeric. Keep them numeric even before
+    # hardware init so older status consumers can safely call float(...).
+    return 0.0 if value is None else value
+
+
+def update_state(data):
+    if data.state in ("starting", "error", "offline"):
+        return
+    data.state = "active" if (
+        data.state_RX == "active" or data.state_TX == "active"
+    ) else "ready"
+
+
+def status_payload(data):
+    return {
+        "state": data.state,
+        "state_RX": data.state_RX,
+        "state_TX": data.state_TX,
+        "f_c_hz": status_number(data.f_c_hz),
+        "f_if_hz": status_number(data.f_if_hz),
+        "f_s": status_number(data.f_s),
+        "pps_count": data.pps_count,
+        "pps_sync": data.pps_sync,
+        "channels": data.channels,
+        "tx_enabled": data.tx_enabled,
+        "tx_channels": data.tx_channels,
+        "tx_center_freq": data.tx_center_freq,
+        "tx_offset_freq": data.tx_offset_freq,
+        "tx_offset_freq_by_channel": data.tx_offset_freq_by_channel,
+        "tx_amplitude_bins": data.tx_amplitude_bins,
+        "tx_amplitude_configured": data.tx_amplitude_configured,
+    }
+
+
+def get_bitfile_path(explicit_path=None):
+    if explicit_path:
+        path = os.path.abspath(os.path.expanduser(str(explicit_path)))
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Explicit bitfile does not exist: {path}")
+        return path
+
+    try:
+        bitfile_path = (
+            importlib.resources.files("mep_rfsoc_sdr") / "bitstream" / BITFILE_NAME
+        )
+        if bitfile_path.exists():
+            return str(bitfile_path)
+    except Exception:
+        logging.exception("Could not find bitfile in installed package")
+
+    local_bitfile_path = os.path.join(SCRIPT_DIR, "..", "bitstream", BITFILE_NAME)
+    if os.path.exists(local_bitfile_path):
+        logging.info("Using local bitfile: %s", local_bitfile_path)
+        return local_bitfile_path
+
+    raise FileNotFoundError(
+        f"Could not find bitfile {BITFILE_NAME} in package or local directory"
+    )
+
+
+def adc_sample_rate_hz():
+    return int(ADC_SAMPLE_FREQUENCY_MHZ * 1_000_000 / ADC_DECIMATION)
+
+
+def tx_amplitude_bins_to_q15(amplitude_bins):
+    return int(round(amplitude_bins * 0x7FFF / TX_MAX_AMPLITUDE_BINS))
+
+
+def encode_signed_frequency_hz(frequency_hz):
+    min_hz = -(1 << (TX_FREQUENCY_REG_BITS - 1))
+    max_hz = (1 << (TX_FREQUENCY_REG_BITS - 1)) - 1
+    if not min_hz <= frequency_hz <= max_hz:
+        raise ValueError(
+            f"TX offset frequency must fit signed {TX_FREQUENCY_REG_BITS}-bit Hz "
+            f"register ({min_hz}..{max_hz} Hz)"
+        )
+    return frequency_hz & ((1 << TX_FREQUENCY_REG_BITS) - 1)
+
+
+def parse_capture_channels(value):
+    if isinstance(value, str):
+        channels = tuple(ch for ch in value.split(",") if ch)
+    else:
+        channels = tuple(value)
+    if not channels:
+        raise CommandError("at least one RX channel is required")
+    invalid = sorted(set(channels) - set(ALL_CHANNELS))
+    if invalid:
+        raise CommandError(f"invalid RX channel(s): {', '.join(invalid)}")
+    return channels
+
+
+def parse_tx_channels(value):
+    if value is None or value == "None":
+        return ()
+    channels = tuple(ch for ch in value.split(",") if ch)
+    invalid = sorted(set(channels) - set(TX_CHANNEL_CONFIG))
+    if invalid:
+        raise CommandError(f"invalid TX channel(s): {', '.join(invalid)}")
+    return channels
+
+
+def parse_tx_offset_mhz(value):
+    offset = TX_DEFAULT_OFFSET_FREQ_MHZ if value is None else float(value)
+    if abs(offset) >= TX_BASEBAND_NYQUIST_MHZ:
+        raise ValueError(
+            f"TX offset magnitude must be less than "
+            f"{TX_BASEBAND_NYQUIST_MHZ:.1f} MHz"
+        )
+    return offset
+
+
+def parse_tx_amplitude_bins(value):
+    amplitude = int(value)
+    if not 0 <= amplitude <= TX_MAX_AMPLITUDE_BINS:
+        raise ValueError(f"TX amplitude must be in DAC bins 0..{TX_MAX_AMPLITUDE_BINS}")
+    return amplitude
+
+
+def set_tx_dac_nco(overlay, f_c_mhz, f_s_mhz, tile, block):
+    overlay.set_dac_nco(f_c_mhz, f_s_mhz, tile, block)
+    logging.info(
+        "TX DAC NCO set: tile=%d block=%d f_c=%.6f MHz f_s=%.6f MHz",
+        tile,
+        block,
+        f_c_mhz,
+        f_s_mhz,
+    )
+
+
+def get_tx_function_generator(channel, data, required):
+    generator_names = TX_CHANNEL_CONFIG[channel]["function_generators"]
+    for gen_name in generator_names:
+        gen = getattr(data.ol, gen_name, None)
+        if gen is not None:
+            return gen_name, gen
+    if not required:
+        logging.info(
+            "TX function generator IP for channel %s not present; nothing to disable",
+            channel,
+        )
+        return None, None
+    raise RuntimeError(
+        f"Overlay does not expose a TX function generator for channel {channel} "
+        f"({', '.join(generator_names)})"
+    )
+
+
+def set_tx_function_generator_amplitude(channel, tx_amplitude_q15, data):
+    gen_name, gen = get_tx_function_generator(channel, data, required=False)
+    if gen is None:
+        return
+    gen.register_map.AMPLITUDE = tx_amplitude_q15
+    logging.info(
+        "TX channel %s function generator %s amplitude set to Q15 0x%04X",
+        channel,
+        gen_name,
+        tx_amplitude_q15,
+    )
+
+
+def configure_tx_function_generator(channel, tx_offset_mhz, tx_amplitude_q15, data):
+    gen_name, gen = get_tx_function_generator(
+        channel, data, required=tx_offset_mhz is not None
+    )
+    if gen is None:
+        return
+    regs = gen.register_map
+    if tx_offset_mhz is None:
+        regs.AMPLITUDE = 0
+        regs.WAVEFORM_TYPE = 0
+        regs.FREQUENCY = 0
+        regs.PHASE = TX_DEFAULT_PHASE
+        regs.OFFSET = TX_DEFAULT_OFFSET
+        regs.ENABLE = 0
+        logging.info("TX channel %s function generator %s disabled", channel, gen_name)
+        return
+
+    regs.ENABLE = 0
+    tx_offset_mhz = float(tx_offset_mhz)
+    tx_offset_hz = int(round(tx_offset_mhz * 1e6))
+    tx_offset_reg = encode_signed_frequency_hz(tx_offset_hz)
+    regs.WAVEFORM_TYPE = TX_WAVEFORM_SINE_COS
+    regs.FREQUENCY = tx_offset_reg
+    regs.AMPLITUDE = tx_amplitude_q15
+    regs.PHASE = TX_DEFAULT_PHASE
+    regs.OFFSET = TX_DEFAULT_OFFSET
+    regs.ENABLE = 1
+    logging.info(
+        "TX channel %s function generator %s enabled at signed offset %.6f MHz "
+        "(programmed %d Hz as 0x%08X, amplitude Q15 0x%04X)",
+        channel,
+        gen_name,
+        tx_offset_mhz,
+        tx_offset_hz,
+        tx_offset_reg,
+        tx_amplitude_q15,
+    )
+
+
+def disable_all_tx(data):
+    for channel in TX_CHANNEL_CONFIG:
+        configure_tx_function_generator(channel, None, None, data)
+    data.tx_enabled = False
+    data.state_TX = "inactive"
+    update_state(data)
+
+
+def apply_tx_center_freq(channel, data):
+    if data.tx_center_freq is None:
+        return
+    cfg = TX_CHANNEL_CONFIG[channel]
+    set_tx_dac_nco(
+        data.ol,
+        data.tx_center_freq,
+        DAC_SAMPLE_FREQUENCY_MHZ,
+        cfg["dac_tile"],
+        cfg["dac_block"],
+    )
+
+
+def require_tx_ready_to_start(data):
+    if not data.tx_channels:
+        raise CommandError("tx_start requires at least one TX channel")
+    if not data.tx_amplitude_configured:
+        raise CommandError(
+            f"tx_start requires tx_amplitude in DAC bins 0..{TX_MAX_AMPLITUDE_BINS}"
+        )
+
+
+def start_tx(data):
+    require_tx_ready_to_start(data)
+    tx_amp_q15 = tx_amplitude_bins_to_q15(data.tx_amplitude_bins)
+    try:
+        for channel in TX_CHANNEL_CONFIG:
+            if channel not in data.tx_channels:
+                configure_tx_function_generator(channel, None, None, data)
+        for channel in data.tx_channels:
+            apply_tx_center_freq(channel, data)
+            configure_tx_function_generator(
+                channel,
+                data.tx_offset_freq_by_channel[channel],
+                tx_amp_q15,
+                data,
+            )
+    except Exception:
+        data.tx_enabled = False
+        data.state_TX = "inactive"
+        try:
+            disable_all_tx(data)
+        except Exception:
+            logging.exception("Failed to disable TX after tx_start failure")
+        raise
+    data.tx_enabled = True
+    data.state_TX = "active"
+    update_state(data)
+    logging.info("TX started on channels: %s", data.tx_channels)
+
+
+def stop_tx(data):
+    disable_all_tx(data)
+    logging.info("TX stopped")
+
+
+def configure_initial_tx(args, data):
+    disable_all_tx(data)
+    tx_requested = any(
+        value is not None
+        for value in (
+            args.tx_channel,
+            args.tx_center_freq,
+            args.tx_offset_freq,
+            args.tx_amplitude,
+        )
+    ) or args.tx_start
+    if not tx_requested:
+        return
+    if args.tx_amplitude is None:
+        raise ValueError(
+            "--tx-amplitude is required when TX configuration is provided. "
+            f"Use DAC bins 0..{TX_MAX_AMPLITUDE_BINS}."
+        )
+    data.tx_channels = parse_tx_channels(args.tx_channel)
+    data.tx_center_freq = args.tx_center_freq
+    data.tx_offset_freq = parse_tx_offset_mhz(args.tx_offset_freq)
+    data.tx_amplitude_bins = parse_tx_amplitude_bins(args.tx_amplitude)
+    data.tx_amplitude_configured = True
+    for channel in data.tx_channels:
+        data.tx_offset_freq_by_channel[channel] = data.tx_offset_freq
+    logging.info(
+        "TX configured but stopped: channels=%s center=%s MHz offset=%.6f MHz "
+        "amplitude=%d DAC bins",
+        data.tx_channels,
+        data.tx_center_freq,
+        data.tx_offset_freq,
+        data.tx_amplitude_bins,
+    )
+
+
+def stream_for(channel, data):
+    return getattr(data.ol, f"adc_to_udp_stream_{channel}")
+
+
+def write_sample_rate_metadata(sample_rate_hz, data, channels=ALL_CHANNELS):
+    sample_rate_hz = int(round(sample_rate_hz))
+    sample_rate_raw = sample_rate_hz * ADC_DECIMATION
+    logging.info("Setting sample rate metadata to: %d", sample_rate_raw)
+    for channel in channels:
+        stream_for(channel, data).register_map.SAMPLE_RATE_NUMERATOR_LSB = sample_rate_raw
+    data.f_s = sample_rate_hz
+
+
+def write_frequency_metadata(f_c_hz, data, channels=ALL_CHANNELS):
+    f_c_hz = float(f_c_hz)
+    f_c_khz = int(round(f_c_hz / 1e3))
+    logging.info("Setting frequency metadata to: %d kHz", f_c_khz)
+    for channel in channels:
+        stream_for(channel, data).register_map.FREQUENCY_IDX = f_c_khz
+    data.f_c_hz = f_c_hz
+
+
+def update_adc_nco(freq_mhz, data):
+    freq_mhz = round(float(freq_mhz), 3)
+    if freq_mhz < 0:
+        raise ValueError("RX center frequency must be non-negative")
+    freq_hz = freq_mhz * 1e6
+
+    # Pass the physical RF center frequency. SDROverlay selects the RFDC NCO
+    # sign from Nyquist-zone parity so the complex I/Q spectrum keeps the same
+    # frequency orientation on both sides of a Nyquist-zone boundary.
+    for tile, block in ((0, 0), (0, 1), (2, 0), (2, 1)):
+        data.ol.set_adc_nco(freq_mhz, ADC_SAMPLE_FREQUENCY_MHZ, tile, block)
+
+    # Stream metadata is written to every RX stream so later channel changes do
+    # not expose stale frequency or sample-rate metadata.
+    write_sample_rate_metadata(adc_sample_rate_hz(), data)
+    write_frequency_metadata(freq_hz, data)
+
+    # Set this last so status never claims a retune that failed partway through.
+    data.f_if_hz = freq_hz
+    logging.info("ADC mixer and metadata updated to %.3f MHz", freq_mhz)
+
+
+def set_channel_ctrl(ctrl, data):
+    for channel in data.channels:
+        stream_for(channel, data).register_map.CTRL = ctrl.value
+    data.state_RX = "active" if ctrl in (Ctrl.CAPTURE, Ctrl.CAPTURE_NEXT_PPS) else "inactive"
+    update_state(data)
+
+
+def hold_capture_in_reset(data):
+    try:
+        set_channel_ctrl(Ctrl.RESET, data)
+    except Exception:
+        logging.exception("Failed to reset capture after retune failure")
+
+    # set_channel_ctrl() writes state_RX=inactive, so the service error state
+    # must be set last.
+    data.state = "error"
+
+
+def pps_sync_for(data):
+    """PPS sync controller driver, or None if the bitstream has none."""
+    return pps.PpsSyncCtrl.from_overlay(data.ol)
+
+
+def select_legacy_pps_mode(data):
+    """Put the PPS sync controller in bypass so legacy capture runs alone.
+
+    Bypass is the controller's boot default, so this writes nothing unless
+    capture_synced_pps was used earlier. Without a controller it is a no-op.
+    """
+    ctrl = pps_sync_for(data)
+    if ctrl is not None and not ctrl.bypass:
+        ctrl.set_bypass(True)
+        logging.info("PPS sync controller returned to bypass for legacy capture")
+
+
+def _write_next_pps_sample_offset(data):
+    """Wait for the first half of a second, then set SAMPLE_IDX_OFFSET for
+    a capture that starts on the next PPS."""
+    current_time = time.time()
+    while (current_time - int(current_time)) > 0.5:
+        time.sleep(0.1)
+        current_time = time.time()
+    time.sleep(0.1)
+    current_time_s = int(current_time) + 1
+    samples_since_epoch = current_time_s * int(round(data.f_s))
+    lsb = samples_since_epoch & 0xFFFFFFFF
+    msb = samples_since_epoch >> 32
+    for channel in data.channels:
+        stream = stream_for(channel, data)
+        stream.register_map.SAMPLE_IDX_OFFSET_LSB = lsb
+        stream.register_map.SAMPLE_IDX_OFFSET_MSB = msb
+
+
+def capture_now(data):
+    select_legacy_pps_mode(data)
+    set_channel_ctrl(Ctrl.RESET, data)
+    for channel in data.channels:
+        stream = stream_for(channel, data)
+        stream.register_map.SAMPLE_IDX_OFFSET_LSB = 0
+        stream.register_map.SAMPLE_IDX_OFFSET_MSB = 0
+    set_channel_ctrl(Ctrl.CAPTURE, data)
+
+
+def capture_next_pps(data):
+    select_legacy_pps_mode(data)
+    set_channel_ctrl(Ctrl.RESET, data)
+    data.pps_count = 0
+    _write_next_pps_sample_offset(data)
+    set_channel_ctrl(Ctrl.CAPTURE_NEXT_PPS, data)
+
+
+def capture_synced_pps(data):
+    """Start capture on the next PPS with both RFDC tiles released together.
+
+    RFDC-only mode of the PPS sync controller: the controller holds the
+    tile-0 and tile-2 RFDC stream resets until the next PPS and releases both
+    on that edge. The UDP streams are enabled with plain CTRL=CAPTURE (no
+    legacy next-PPS gate), so they see no samples until the release. The
+    controller is left as configured afterwards; reset does not change it.
+    """
+    ctrl = pps_sync_for(data)
+    if ctrl is None:
+        raise CommandError(
+            "capture_synced_pps requires the PPS sync controller "
+            f"({pps.IP_NAME}), which this bitstream does not have"
+        )
+    ctrl.check_version()
+    set_channel_ctrl(Ctrl.RESET, data)
+    data.pps_count = 0
+    _write_next_pps_sample_offset(data)
+    ctrl.clear_errors()
+    if ctrl.bypass:
+        ctrl.set_bypass(False)
+    ctrl.arm()
+    status = ctrl.wait_for(lambda st: st.both_armed or st.error_summary,
+                           PPS_SYNC_ARM_TIMEOUT_S)
+    if status.error_summary or not status.both_armed:
+        raise pps.PpsSyncError(
+            f"PPS sync controller rejected the arm: {status.as_dict()}"
+        )
+    set_channel_ctrl(Ctrl.CAPTURE, data)
+    data.pps_sync = status.as_dict()
+    logging.info("PPS sync controller armed (generation %d); capture starts "
+                 "on the next PPS", status.arm_generation)
+
+
+def _resolve_pll_locked_value():
+    try:
+        import xrfdc
+
+        for name in ("XRFDC_PLL_LOCKED", "PLL_LOCKED"):
+            val = getattr(xrfdc, name, None)
+            if val is not None:
+                return val, f"xrfdc.{name}"
+    except Exception:
+        pass
+    return 0x2, "hardcoded 0x2 (xrfdc constant not found)"
+
+
+PLL_LOCKED, PLL_LOCKED_SOURCE = _resolve_pll_locked_value()
+
+
+def verify_pll_locks(data, tiles=(0, 2), converter_type="adc", timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    logging.info(
+        "Verifying %s PLL lock for tiles %s (locked value = %s, from %s)",
+        converter_type.upper(),
+        tuple(tiles),
+        PLL_LOCKED,
+        PLL_LOCKED_SOURCE,
+    )
+    while True:
+        unlocked = []
+        for tile in tiles:
+            cfg = data.ol.get_pll_config(converter_type, tile)
+            if cfg.get("pll_lock_status") != PLL_LOCKED:
+                unlocked.append((tile, cfg))
+        if not unlocked:
+            for tile in tiles:
+                logging.info("%s tile %d PLL locked", converter_type.upper(), tile)
+            return
+        if time.monotonic() >= deadline:
+            tile, cfg = unlocked[0]
+            raise RuntimeError(
+                f"{converter_type.upper()} PLL lock check failed after {timeout_s}s "
+                f"for tiles {tuple(t for t, _ in unlocked)}; "
+                f"tile {tile} lock_status={cfg.get('pll_lock_status')!r} "
+                f"(expected {PLL_LOCKED}), "
+                f"ref_clk={cfg.get('ref_clk_freq_mhz')} MHz "
+                f"sample_rate={cfg.get('sample_rate_mhz')} MHz"
+            )
+        time.sleep(0.25)
+
+
+def check_stream_registers_readable(data, channels=ALL_CHANNELS):
+    for channel in channels:
+        value = int(stream_for(channel, data).register_map.PPS_COUNTER)
+        logging.info("Register check: stream %s PPS_COUNTER readable (=%d)", channel, value)
+
+
+def _default_overlay_factory(bitfile_path):
+    if __package__ in (None, ""):
+        from sdr_overlay import SDROverlay
+    else:
+        from .sdr_overlay import SDROverlay
+
+    return SDROverlay(bitfile_name=bitfile_path, ignore_version=True)
+
+
+def initialize_hardware(args, data, overlay_factory=None):
+    logging.info("Initializing RFSoC 10G Overlay")
+    bitfile_path = get_bitfile_path(getattr(args, "bitfile", None))
+    logging.info("Opening overlay with bitfile: %s", bitfile_path)
+    factory = overlay_factory or _default_overlay_factory
+    data.ol = factory(bitfile_path)
+    data.bitfile_path = bitfile_path
+    logging.info("Waiting %.1fs for overlay/fabric settle", OVERLAY_SETTLE_TIME_S)
+    time.sleep(OVERLAY_SETTLE_TIME_S)
+    data.clock_source = "internal" if args.internal_clock else "external"
+    data.ol.configure_clock(data.clock_source)
+    configure_initial_tx(args, data)
+    if args.tx_start:
+        require_tx_ready_to_start(data)
+        for channel in data.tx_channels:
+            apply_tx_center_freq(channel, data)
+    data.channels = ALL_CHANNELS
+    set_channel_ctrl(Ctrl.RESET, data)
+    update_adc_nco(args.freq, data)
+    verify_pll_locks(data)
+    if args.tx_start:
+        dac_tiles = sorted({TX_CHANNEL_CONFIG[ch]["dac_tile"] for ch in data.tx_channels})
+        verify_pll_locks(data, tiles=dac_tiles, converter_type="dac")
+    check_stream_registers_readable(data)
+    if args.tx_start:
+        start_tx(data)
+
+
+def start_initial_capture(args, data):
+    if args.reset:
+        return
+    if args.internal_clock:
+        if getattr(args, "pps_sync", False):
+            logging.warning("--pps-sync needs the external clock and PPS; "
+                            "starting an immediate capture instead")
+        capture_now(data)
+    elif getattr(args, "pps_sync", False):
+        capture_synced_pps(data)
+    else:
+        capture_next_pps(data)
+
+
+def read_pps_counter(data):
+    return max(
+        int(stream_for("A", data).register_map.PPS_COUNTER),
+        int(stream_for("B", data).register_map.PPS_COUNTER),
+        int(stream_for("C", data).register_map.PPS_COUNTER),
+        int(stream_for("D", data).register_map.PPS_COUNTER),
+    )
+
+
+def refresh_pps_sync(data):
+    ctrl = pps_sync_for(data)
+    data.pps_sync = None if ctrl is None else ctrl.status().as_dict()
+    return data.pps_sync
+
+
+def refresh_pps_count(data):
+    data.pps_count = read_pps_counter(data)
+    refresh_pps_sync(data)
+    return data.pps_count
+
+
+def set_adc_if(value, data):
+    try:
+        update_adc_nco(value, data)
+    except Exception:
+        hold_capture_in_reset(data)
+        raise
+    if data.state == "error":
+        data.state = "ready"
+    update_state(data)
+
+
+def set_rx_channels(value, data):
+    data.channels = parse_capture_channels(value)
+    logging.info("Set active RX channels to: %s", data.channels)
+    set_channel_ctrl(Ctrl.RESET, data)
+
+
+def set_tx_center_freq(value, data):
+    data.tx_center_freq = float(value)
+    if data.tx_enabled:
+        for channel in data.tx_channels:
+            apply_tx_center_freq(channel, data)
+    logging.info("TX center frequency set to %.6f MHz", data.tx_center_freq)
+
+
+def set_tx_offset_freq(value, data):
+    tx_offset = parse_tx_offset_mhz(value)
+    data.tx_offset_freq = tx_offset
+    for channel in data.tx_channels:
+        data.tx_offset_freq_by_channel[channel] = tx_offset
+    if data.tx_enabled:
+        tx_amp_q15 = tx_amplitude_bins_to_q15(data.tx_amplitude_bins)
+        for channel in data.tx_channels:
+            configure_tx_function_generator(
+                channel,
+                data.tx_offset_freq_by_channel[channel],
+                tx_amp_q15,
+                data,
+            )
+    logging.info("TX offset frequency set to %.6f MHz", tx_offset)
+
+
+def set_tx_amplitude(value, data):
+    data.tx_amplitude_bins = parse_tx_amplitude_bins(value)
+    data.tx_amplitude_configured = True
+    if data.tx_enabled:
+        tx_amp_q15 = tx_amplitude_bins_to_q15(data.tx_amplitude_bins)
+        for channel in data.tx_channels:
+            configure_tx_function_generator(
+                channel,
+                data.tx_offset_freq_by_channel[channel],
+                tx_amp_q15,
+                data,
+            )
+    logging.info("TX amplitude set to %d DAC bins", data.tx_amplitude_bins)
+
+
+def set_tx_channel(value, data):
+    if value not in TX_CHANNEL_CHOICES:
+        raise CommandError(f"tx_channel must be one of {TX_CHANNEL_CHOICES}, got {value}")
+    new_channels = parse_tx_channels(value)
+    if not new_channels:
+        stop_tx(data)
+        data.tx_channels = ()
+        data.tx_amplitude_bins = 0
+        data.tx_amplitude_configured = False
+        return
+    for channel in new_channels:
+        data.tx_offset_freq_by_channel[channel] = data.tx_offset_freq
+    data.tx_channels = new_channels
+    if data.tx_enabled:
+        start_tx(data)
+    logging.info("TX channels set to: %s", data.tx_channels)
+
+
+def safe_shutdown(data):
+    with data.hardware_lock:
+        if data.ol is not None:
+            try:
+                data.channels = ALL_CHANNELS
+                set_channel_ctrl(Ctrl.RESET, data)
+            except Exception:
+                logging.exception("Cleanup channel reset failed")
+            try:
+                disable_all_tx(data)
+            except Exception:
+                logging.exception("Cleanup TX disable failed")
+        data.state = "offline"
+
+
+def acquire_instance_lock(lock_path=LOCK_FILE):
+    try:
+        lock_file = open(lock_path, "w")
+    except PermissionError as exc:
+        raise InstanceLockError(
+            f"Permission denied. Try running as root to write to {lock_path}"
+        ) from exc
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_file.write(str(os.getpid()))
+        lock_file.flush()
+    except BlockingIOError as exc:
+        lock_file.close()
+        raise InstanceLockError("Another instance of this script is already running!") from exc
+    return lock_file
+
+
+def release_instance_lock(lock_file, lock_path=LOCK_FILE):
+    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    lock_file.close()
+    try:
+        os.remove(lock_path)
+    except FileNotFoundError:
+        pass
+
+
+def _sha256(path):
+    if not path or not os.path.isfile(path):
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while True:
+            block = source.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _package_version():
+    try:
+        from importlib.metadata import version
+    except ImportError:
+        from importlib_metadata import version
+    try:
+        return version("mep_rfsoc_sdr")
+    except Exception:
+        return "unknown"
+
+
+def _plain_metadata(value):
+    if isinstance(value, dict):
+        return {str(k): _plain_metadata(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_metadata(item) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+class CaptureController:
+    """Serialized high-level API shared by MQTT, TUI, and agent adapters."""
+
+    def __init__(self, data=None):
+        self.data = data or CaptureData()
+
+    @property
+    def ol(self):
+        return self.data.ol
+
+    def initialize(self, args, overlay_factory=None, start_capture=False):
+        with self.data.hardware_lock:
+            self.data.f_if_hz = args.freq * 1e6
+            try:
+                initialize_hardware(args, self.data, overlay_factory=overlay_factory)
+                self.data.channels = parse_capture_channels(args.channels)
+                if start_capture:
+                    start_initial_capture(args, self.data)
+                else:
+                    set_channel_ctrl(Ctrl.RESET, self.data)
+                # The first "ready" status is published from this state, so
+                # read the controller now (None without one, as before).
+                refresh_pps_sync(self.data)
+            except Exception:
+                self.data.state = "error"
+                raise
+            self.data.state = "ready"
+            update_state(self.data)
+
+    def status(self, refresh=True):
+        with self.data.hardware_lock:
+            if refresh and self.data.ol is not None:
+                refresh_pps_count(self.data)
+            return status_payload(self.data)
+
+    def reset(self):
+        with self.data.hardware_lock:
+            set_channel_ctrl(Ctrl.RESET, self.data)
+            return self.status(refresh=True)
+
+    def capture_now(self):
+        with self.data.hardware_lock:
+            capture_now(self.data)
+            return self.status(refresh=True)
+
+    def capture_next_pps(self):
+        with self.data.hardware_lock:
+            capture_next_pps(self.data)
+            return self.status(refresh=True)
+
+    def capture_synced_pps(self):
+        with self.data.hardware_lock:
+            capture_synced_pps(self.data)
+            return self.status(refresh=True)
+
+    def set_rx_channels(self, value):
+        with self.data.hardware_lock:
+            set_rx_channels(value, self.data)
+            return self.status(refresh=True)
+
+    def set_adc_if(self, value):
+        with self.data.hardware_lock:
+            set_adc_if(value, self.data)
+            return self.status(refresh=True)
+
+    def set_frequency_metadata(self, value):
+        with self.data.hardware_lock:
+            write_frequency_metadata(value, self.data)
+            return self.status(refresh=False)
+
+    def set_sample_rate_metadata(self, value):
+        with self.data.hardware_lock:
+            value = float(value)
+            if value <= 0:
+                raise CommandError("sample-rate metadata must be greater than zero")
+            write_sample_rate_metadata(value, self.data)
+            return self.status(refresh=False)
+
+    def set_tx_channel(self, value):
+        with self.data.hardware_lock:
+            set_tx_channel(value, self.data)
+            return self.status(refresh=False)
+
+    def set_tx_center_freq(self, value):
+        with self.data.hardware_lock:
+            set_tx_center_freq(value, self.data)
+            return self.status(refresh=False)
+
+    def set_tx_offset_freq(self, value):
+        with self.data.hardware_lock:
+            set_tx_offset_freq(value, self.data)
+            return self.status(refresh=False)
+
+    def set_tx_amplitude(self, value):
+        with self.data.hardware_lock:
+            set_tx_amplitude(value, self.data)
+            return self.status(refresh=False)
+
+    def start_tx(self):
+        with self.data.hardware_lock:
+            start_tx(self.data)
+            return self.status(refresh=False)
+
+    def stop_tx(self):
+        with self.data.hardware_lock:
+            stop_tx(self.data)
+            return self.status(refresh=False)
+
+    def pll_config(self, converter_type, tile):
+        with self.data.hardware_lock:
+            return self.data.ol.get_pll_config(converter_type, int(tile))
+
+    def artifact_identity(self):
+        bitfile = self.data.bitfile_path
+        hwh = os.path.splitext(bitfile)[0] + ".hwh" if bitfile else None
+        return {
+            "package_version": _package_version(),
+            "bitfile_path": bitfile,
+            "bitfile_sha256": _sha256(bitfile),
+            "hwh_path": hwh if hwh and os.path.exists(hwh) else None,
+            "hwh_sha256": _sha256(hwh),
+            "clock_source": self.data.clock_source,
+        }
+
+    def list_ips(self):
+        ip_dict = getattr(self.data.ol, "ip_dict", {}) or {}
+        result = []
+        for name in sorted(ip_dict):
+            desc = ip_dict[name]
+            result.append(
+                {
+                    "name": name,
+                    "phys_addr": desc.get("phys_addr"),
+                    "addr_range": desc.get("addr_range"),
+                    "type": desc.get("type"),
+                    "registers": self.list_registers(name),
+                }
+            )
+        return result
+
+    def list_registers(self, ip_name):
+        desc = self._ip_description(ip_name)
+        registers = desc.get("registers", {}) or {}
+        result = []
+        for name in sorted(registers):
+            info = registers[name] or {}
+            result.append(
+                {
+                    "name": name,
+                    "offset": self._register_offset(info),
+                    "size": info.get("size"),
+                    "access": info.get("access"),
+                    "description": info.get("description"),
+                    "fields": _plain_metadata(info.get("fields", {})),
+                }
+            )
+        return result
+
+    def read_register(self, ip_name, register=None, offset=None):
+        with self.data.hardware_lock:
+            resolved_offset, info = self._resolve_register(ip_name, register, offset)
+            value = int(self._ip_read(ip_name, resolved_offset)) & 0xFFFFFFFF
+            return {
+                "ip": ip_name,
+                "register": register,
+                "offset": resolved_offset,
+                "absolute_address": self._absolute_address(ip_name, resolved_offset),
+                "value": value,
+                "value_hex": f"0x{value:08X}",
+                "access": info.get("access") if info else None,
+                "fields": _plain_metadata(info.get("fields", {})) if info else {},
+            }
+
+    def write_register(self, ip_name, value, register=None, offset=None, raw=False):
+        with self.data.hardware_lock:
+            resolved_offset, info = self._resolve_register(ip_name, register, offset)
+            access = str(info.get("access", "")) if info else ""
+            if info and access.lower() in ("read-only", "ro"):
+                raise CommandError(f"register {ip_name}.{register} is read-only")
+            if info is None and not raw:
+                raise CommandError("raw offset writes require explicit raw permission")
+            value = int(value, 0) if isinstance(value, str) else int(value)
+            if not 0 <= value <= 0xFFFFFFFF:
+                raise CommandError("register value must fit unsigned 32 bits")
+            old_value = None
+            if access.lower() not in ("write-only", "wo"):
+                try:
+                    old_value = int(self._ip_read(ip_name, resolved_offset)) & 0xFFFFFFFF
+                except Exception:
+                    pass
+            self._ip_write(ip_name, resolved_offset, value)
+            readback = None
+            if access.lower() not in ("write-only", "wo"):
+                try:
+                    readback = int(self._ip_read(ip_name, resolved_offset)) & 0xFFFFFFFF
+                except Exception:
+                    pass
+            return {
+                "ip": ip_name,
+                "register": register,
+                "offset": resolved_offset,
+                "absolute_address": self._absolute_address(ip_name, resolved_offset),
+                "old_value": old_value,
+                "requested_value": value,
+                "readback": readback,
+            }
+
+    def safe_shutdown(self):
+        safe_shutdown(self.data)
+
+    def _ip_description(self, ip_name):
+        ip_dict = getattr(self.data.ol, "ip_dict", {}) or {}
+        if ip_name not in ip_dict:
+            raise CommandError(f"unknown IP block: {ip_name}")
+        return ip_dict[ip_name]
+
+    @staticmethod
+    def _register_offset(info):
+        value = info.get("address_offset", info.get("offset"))
+        if value is None:
+            return None
+        return int(value, 0) if isinstance(value, str) else int(value)
+
+    def _resolve_register(self, ip_name, register, offset):
+        desc = self._ip_description(ip_name)
+        info = None
+        if register is not None:
+            registers = desc.get("registers", {}) or {}
+            if register not in registers:
+                raise CommandError(f"unknown register: {ip_name}.{register}")
+            info = registers[register] or {}
+            offset = self._register_offset(info)
+        if offset is None:
+            raise CommandError("register name or offset is required")
+        offset = int(offset, 0) if isinstance(offset, str) else int(offset)
+        addr_range_value = desc.get("addr_range", 0)
+        addr_range = (
+            int(addr_range_value, 0)
+            if isinstance(addr_range_value, str)
+            else int(addr_range_value)
+        )
+        if offset < 0 or offset + 4 > addr_range or offset % 4:
+            raise CommandError(
+                f"offset 0x{offset:X} is outside/aligned incorrectly for {ip_name}"
+            )
+        return offset, info
+
+    def _ip_object(self, ip_name):
+        current = self.data.ol
+        for part in ip_name.replace("/", ".").split("."):
+            current = getattr(current, part)
+        return current
+
+    def _ip_read(self, ip_name, offset):
+        ip = self._ip_object(ip_name)
+        if hasattr(ip, "read"):
+            return ip.read(offset)
+        return ip.mmio.read(offset)
+
+    def _ip_write(self, ip_name, offset, value):
+        ip = self._ip_object(ip_name)
+        if hasattr(ip, "write"):
+            ip.write(offset, value)
+        else:
+            ip.mmio.write(offset, value)
+
+    def _absolute_address(self, ip_name, offset):
+        base = self._ip_description(ip_name).get("phys_addr")
+        if base is None:
+            return None
+        base = int(base, 0) if isinstance(base, str) else int(base)
+        return base + int(offset)

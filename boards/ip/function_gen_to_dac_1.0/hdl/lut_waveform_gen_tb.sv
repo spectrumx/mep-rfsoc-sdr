@@ -405,7 +405,7 @@ module lut_waveform_gen_tb;
 
         $display("========================================");
         $display("LUT Waveform Generator Testbench");
-        $display("Steps 1.3 + 1.4: Frequency + Phase Offset");
+        $display("Frequency + Phase Offset");
         $display("========================================");
         $display("Logical Sample Rate: %0d Hz (%0.2f MSPS)",
                  CLOCK_FREQUENCY, real'(CLOCK_FREQUENCY) / 1e6);
@@ -453,7 +453,7 @@ module lut_waveform_gen_tb;
         // Summary
         // =============================================
         $display("\n========================================");
-        $display("Step 1.3 Frequency Test Summary");
+        $display("Frequency Test Summary");
         $display("========================================");
 
         if (test_ok_0) begin
@@ -498,10 +498,10 @@ module lut_waveform_gen_tb;
         $display("========================================");
 
         // =============================================
-        // Phase offset tests (Step 1.4)
+        // Phase offset tests
         // =============================================
         $display("\n========================================");
-        $display("Step 1.4: Phase Offset Tests");
+        $display("Phase Offset Tests");
         $display("========================================");
 
         // 0 deg: sin=0, cos=+FS
@@ -532,7 +532,7 @@ module lut_waveform_gen_tb;
         // Phase offset summary
         // =============================================
         $display("\n========================================");
-        $display("Step 1.4 Phase Offset Summary");
+        $display("Phase Offset Summary");
         $display("========================================");
 
         if (phase_ok_0)
@@ -561,7 +561,7 @@ module lut_waveform_gen_tb;
         // Grand summary
         // =============================================
         $display("\n========================================");
-        $display("Grand Summary (Steps 1.3 + 1.4)");
+        $display("Grand Summary (Frequency + Phase Offset)");
         $display("========================================");
 
         if (total_failures > 0) begin
@@ -569,6 +569,7 @@ module lut_waveform_gen_tb;
             $fatal;
         end else begin
             $display("PASS: All frequency and phase tests passed");
+            $display("LUT_WAVEFORM_GEN_PASS");
         end
         $display("========================================\n");
 

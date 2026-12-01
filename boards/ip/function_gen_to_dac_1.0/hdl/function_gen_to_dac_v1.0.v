@@ -205,7 +205,7 @@ module function_gen_to_dac_1_0 #
         end
     endfunction
 
-    // Step 2.4.3: Byte-lane merge helper for WSTRB-aware writes.
+    // Byte-lane merge helper for WSTRB-aware writes.
     // Merges new_value into old_value per byte-lane strobes in wstrb.
     // WSTRB[0] -> [7:0], WSTRB[1] -> [15:8], WSTRB[2] -> [23:16], WSTRB[3] -> [31:24].
     // WSTRB=4'b0000 leaves old_value unchanged.
@@ -223,23 +223,21 @@ module function_gen_to_dac_1_0 #
 
   // Function generator control registers (AXI-domain shadow registers)
     //
-    // CDC BOUNDARY WARNING (Step 2.5):
+    // CDC boundary:
     // The following multi-bit shadow registers are written in the AXI4-Lite
-    // clock domain (s00_axi_aclk) by the AXI write logic below, but are
-    // consumed directly in the DAC stream clock domain (m00_axis_aclk) by
-    // the LUT generators, output packing, and startup guard logic. This
-    // creates an unsafe cross-clock-domain (CDC) path: multi-bit values
-    // read across clock domains without synchronization can metastabilize
-    // or present torn values (where some bits reflect the old value and
-    // other bits reflect the new value).
+    // clock domain (s00_axi_aclk) by the AXI write logic below. Reading them
+    // directly in the DAC stream clock domain (m00_axis_aclk) would be an
+    // unsafe cross-clock-domain (CDC) path: multi-bit values read without
+    // synchronization can metastabilize or present torn values (where some
+    // bits reflect the old value and other bits reflect the new value).
     //
     // AXI4-Lite write domain:  s00_axi_aclk (156.25 MHz typical)
     // DAC stream consume domain: m00_axis_aclk (32 MHz)
     //
     // Shadow registers are written in AXI domain and read back by AXI4-Lite master.
-    // They are NOT consumed by the DAC stream datapath (Step 2.5.5).
+    // They are NOT consumed by the DAC stream datapath .
     // The DAC stream consumes cfg_dac_* registers, which are captured from
-    // cfg_pub_* via CDC handshake (Step 2.5.4) in the m00_axis_aclk domain.
+    // cfg_pub_* via CDC handshake in the m00_axis_aclk domain.
     //
     reg [31:0] waveform_type_shadow;
     reg [31:0] frequency_shadow;
@@ -248,7 +246,7 @@ module function_gen_to_dac_1_0 #
     reg [31:0] offset_shadow;
     reg [31:0] enable_shadow;
 
-    // Step 2.5.3: AXI-domain publish bundle and dirty/pending bookkeeping
+    // AXI-domain publish bundle and dirty/pending bookkeeping
     // These registers form a stable AXI-domain bundle for CDC transfer to cfg_dac_*.
     //
     // Publish registers hold one in-flight config bundle. On the first write
@@ -270,7 +268,7 @@ module function_gen_to_dac_1_0 #
     reg  cfg_req_pending;
     reg  cfg_dirty;
 
-    // Step 2.5.4/2.5.5: DAC-domain config registers
+    // DAC-domain config registers
     // These are the ONLY config registers consumed by the stream datapath.
     // Updated via CDC-safe handshake from AXI-domain publish bundle (cfg_pub_*).
 
@@ -281,7 +279,7 @@ module function_gen_to_dac_1_0 #
     reg [31:0] cfg_dac_offset;
     reg [31:0] cfg_dac_enable;
 
-    // Step 2.5.4: CDC synchronizers
+    // CDC synchronizers
     // AXI->DAC: 2-flop synchronizer for cfg_req_toggle
     reg  cfg_req_toggle_sync1;
     reg  cfg_req_toggle_sync2;
@@ -380,7 +378,7 @@ module function_gen_to_dac_1_0 #
     wire all_valid;
     assign all_valid = valid0 && valid1;
 
-    // Step 2.6: Waveform-type mode selection
+    // Waveform-type mode selection
     //   0: zero output mode (tvalid=0)
     //   1: sine/cosine tone mode (existing LUT datapath)
     //   2: DC I/Q code mode (offset -> I, Q=0)
@@ -545,7 +543,7 @@ module function_gen_to_dac_1_0 #
             s2_valid <= s1_valid;
             s3_valid <= s2_valid;
 
-            // Step 2.6: waveform-type multiplexing
+            // Waveform-type multiplexing
             // Mode 1 (sine): pack 4 signed 16-bit RF-DAC words from 2 complex LUT samples.
             // Mode 2 (DC): pack 2 repeated DC I/Q samples from offset register.
             // Mode 0/other (zero): tdata holds last registered value; tvalid forced low.
@@ -573,7 +571,7 @@ module function_gen_to_dac_1_0 #
         end
     end
 
-  // Step 2.5.4: DAC-domain CDC synchronizer, edge detection, bundle capture, ack toggle
+  // DAC-domain CDC synchronizer, edge detection, bundle capture, ack toggle
     // Runs in m00_axis_aclk. Captures stable cfg_pub_* bundle on each
     // synchronized request-toggle edge, then toggles cfg_ack_toggle back
     // to the AXI domain.
@@ -631,7 +629,7 @@ module function_gen_to_dac_1_0 #
     wire cfg_ack_edge;
     assign cfg_ack_edge = cfg_ack_toggle_sync1 !== cfg_ack_toggle_sync2;
 
-   // AXI4-Lite interface (hardened in Step 2.4)
+   // AXI4-Lite interface
     //
     // Register map (7-bit byte-addressable, little-endian):
     //   7'h00: waveform_type_shadow  - Waveform type selection
@@ -652,7 +650,7 @@ module function_gen_to_dac_1_0 #
     assign s00_axi_bresp   = 2'b00;
     assign s00_axi_rresp   = 2'b00;
 
-    // Step 2.4.2: Independent AW/W acceptance with pending registers
+    // Independent AW/W acceptance with pending registers
     // Pending AW channel
     reg  [C_S00_AXI_ADDR_WIDTH-1:0] pending_aw_addr;
     reg  pending_aw;
@@ -662,7 +660,7 @@ module function_gen_to_dac_1_0 #
     reg  [(C_S00_AXI_DATA_WIDTH/8)-1:0] pending_w_strb;
     reg  pending_w;
 
-    // Step 2.5.3: Next-shadow combinational logic
+    // Next-shadow combinational logic
     // Computes post-write shadow values so the publish bundle sees the
     // just-written value, not the pre-write value (avoids NBA ordering issues).
     always @(*) begin
@@ -741,8 +739,8 @@ module function_gen_to_dac_1_0 #
     assign s00_axi_bvalid = bvalid_reg;
 
     // Register write logic: commit when both AW and W are pending
-    // Step 2.4.3: WSTRB-aware byte-lane merge for all writable registers
-    // Step 2.5.3: uses next_* wires so publish bundle sees post-write values
+    // WSTRB-aware byte-lane merge for all writable registers
+    // Uses next_* wires so the publish bundle sees post-write values
     always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
         if (!s00_axi_aresetn) begin
             waveform_type_shadow <= 32'h0;
@@ -761,7 +759,7 @@ module function_gen_to_dac_1_0 #
         end
     end
 
-   // Step 2.5.3+2.5.4: Publish bundle and pending/dirty state machine (AXI domain)
+   // Publish bundle and pending/dirty state machine (AXI domain)
     // On first write with no pending request: load full publish bundle from
     // next_* wires (post-write values), toggle cfg_req_toggle, set pending.
     // On write while pending: set dirty, leave publish unchanged.
@@ -782,7 +780,7 @@ module function_gen_to_dac_1_0 #
         end
     end
 
-    // Step 2.5.3+2.5.4: Publish bundle and pending/dirty state machine (AXI domain)
+    // Publish bundle and pending/dirty state machine (AXI domain)
     // On first write with no pending request: load full publish bundle from
     // next_* wires (post-write values), toggle cfg_req_toggle, set pending.
     // On write while pending: set dirty, leave publish unchanged.
@@ -801,7 +799,7 @@ module function_gen_to_dac_1_0 #
             cfg_req_pending       <= 1'b0;
             cfg_dirty             <= 1'b0;
         end else begin
-            // CDC acknowledgment from DAC domain (Step 2.5.4)
+            // CDC acknowledgment from DAC domain
             if (cfg_ack_edge && cfg_req_pending) begin
                 if (cfg_dirty) begin
                     // Coalesced: reload publish from latest shadow, toggle, stay pending
@@ -840,7 +838,7 @@ module function_gen_to_dac_1_0 #
         end
     end
 
-    // Register read logic (Step 2.4.4 hardened)
+    // Register read logic
     // Latches ARADDR on acceptance, holds RVALID/RDATA/RRESP stable while !RREADY,
     // and blocks new reads from overwriting a pending response.
     reg  [C_S00_AXI_ADDR_WIDTH-1:0] araddr_latch;

@@ -1,0 +1,63 @@
+# Methodology and DRC baseline
+
+Triage of the `report_methodology`, `report_drc` and `report_cdc` rows that a
+clean `make build` produces (`mep-sdr.runs/impl_1/post_route_reports/`). Each row
+is either accepted with a reason, or listed as open with what remains.
+
+Baseline build: 2026-11-30, with the adc_to_udp_stream timestamp fix and
+clock-domain fixes. Timing met (WNS 1.703 ns, WHS 0.010 ns). Re-check
+the counts after every release build; a new rule or a higher count needs
+triage before release.
+
+## Accepted
+
+| Rule | Count | Where | Reason |
+|---|---|---|---|
+| LUTAR-1 | 11 | `xxv_ethernet_0` reset logic, AXI downsizer FIFO | Inside Xilinx IP; not user logic. |
+| TIMING-18 | 1 | `pps_comp_in` (AJ13) | PPS is asynchronous and is synchronized inside the IP that uses it, so an input delay has no meaning. |
+| PDCN-1569 | 3 | AXI downsizer FIFO (Xilinx IP) | LUT-equation note inside vendor IP. |
+| RTSTAT-10 | 1 (39 nets) | AXI downsizer FIFO (Xilinx IP) | Unused IP outputs with no loads. |
+| CDC-10 | 2 | `proc_sys_reset_0`, `rst_307M2` (Xilinx IP) | Reset outputs of the Xilinx reset IP; reset synchronization is that IP's job. |
+| (log) | 1 | `No full run available 2` | Printed by `report_synchronizer_mtbf`; informational. |
+
+## Open
+
+| Rule | Count | Note |
+|---|---|---|
+| PLCK-58 | 1 | AJ13 legacy BUFG; kept while the legacy PPS capture path uses it. |
+| CLKC-56 | 1 | Clock wizard fed by the PS PL clock BUFG without a LOC. |
+| TIMING-4, TIMING-27 | 1, 1 | Clock wizard input defined as a primary clock. |
+| TIMING-24 | 38 | XPM `set_max_delay -datapath_only` constraints (FIFOs and the handshakes) overridden by the `-setup` false paths in `constraints.xdc`. |
+| TIMING-9 | 1 | Remaining adc_to_udp_stream crossings; see below. |
+| CDC-1, CDC-13 | 1172, 192 | Almost all in adc_to_udp_stream; see below. |
+| `UNDEFINED` MTBF | 424 rows | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers; worst finite MTBF 1.56e+87 years. |
+
+Cleared by the 2026-11-30 fixes: TIMING-17 (512), TIMING-28 (4),
+TIMING-10 (1) and CDC-2 (4) (`ASYNC_REG`), and the adc_to_udp_stream CDC-10
+rows.
+
+## Not accepted: adc_to_udp_stream clock-domain crossings
+
+Fixed: each FIFO's `rst_busy` flags are now checked only in their
+own domain, `reset_clock_sync` is a true two-flop synchronizer, both
+synchronizer modules carry `ASYNC_REG`, `capture_enable_s01` is registered
+before its synchronizer, the FIFO `empty` flags are synchronized before the
+S01 drain-reset logic, and `pps_clock_count` reaches the header through a
+handshake.
+
+Still open. The CDC-1/CDC-13 count counts endpoints, not distinct crossings,
+and nearly all remaining endpoints trace to two root causes:
+
+- Ping-pong select: `buffer_select_s01` combines the S01 `prog_full` with
+  `fifo_0_full_reg_s01`, a register in the M00 domain, and the M00 side reads
+  `prog_full` directly. The select drives both FIFO write enables and the
+  packet-timestamp capture, so one unsynchronized signal reaches several
+  hundred endpoints per instance. The exact switch cycle sets how many beats
+  each fill gets, so this needs a redesign rather than an added
+  synchronizer.
+- The M00 packet builder reads AXI-written header fields (`ip_header`,
+  `eth_dst_mac`, `udp_header`) directly from the S00 domain.
+
+Also open (small timing shifts, need a hardware PPS-alignment check):
+`pps_detect_sync` is clocked by `m00_axis_aclk` but consumed in S00, and the
+raw `pps_comp` input is used after a single flop.

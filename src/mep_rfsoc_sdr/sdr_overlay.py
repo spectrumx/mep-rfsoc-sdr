@@ -95,16 +95,29 @@ class SDROverlay(Overlay):
         adc_tile.SetupFIFO(True)
 
     def set_dac_nco(self, f_c_mhz, f_s_mhz, tile, block):
-        """Set the DAC NCO frequency"""
+        """Configure an RF-DAC fine mixer to up-convert complex I/Q to ``f_c_mhz``.
+
+        The mirror of ``set_adc_nco``: the C2R mixer output folds through the
+        DAC Nyquist zones with the same alternating spectral orientation, so
+        the NCO sign follows the same rule for a positive baseband offset to
+        land above the carrier (RF = f_c + offset):
+
+            odd Nyquist zone  -> negative NCO
+            even Nyquist zone -> positive NCO
+
+        The carrier itself (a DC baseband input) lands on f_c either way.
+        """
         f_c_mhz = float(f_c_mhz)
         f_s_mhz = float(f_s_mhz)
         pll_freq = self.LMX_FREQ_MHZ  # LMX output = tile PLL reference
+        nyquist_zone = self._nyquist_zone(f_c_mhz, f_s_mhz)
+        nco_freq_mhz = f_c_mhz if nyquist_zone == 2 else -f_c_mhz
 
         mixer = {
             "CoarseMixFreq": xrfdc.COARSE_MIX_BYPASS,
             "EventSource": xrfdc.EVNT_SRC_TILE,
             "FineMixerScale": xrfdc.MIXER_SCALE_1P0,
-            "Freq": f_c_mhz,
+            "Freq": nco_freq_mhz,
             "MixerMode": xrfdc.MIXER_MODE_C2R,
             "MixerType": xrfdc.MIXER_TYPE_FINE,
             "PhaseOffset": 0.0,
@@ -116,7 +129,7 @@ class SDROverlay(Overlay):
         # XRFDC_EXTERNAL_CLK = 0x0, bypasses the PLL and uses the incoming
         # clock directly as the sample clock.
         dac_tile.DynamicPLLConfig(1, pll_freq, f_s_mhz)
-        dac_tile.blocks[block].NyquistZone = self._nyquist_zone(f_c_mhz, f_s_mhz)
+        dac_tile.blocks[block].NyquistZone = nyquist_zone
         dac_tile.blocks[block].MixerSettings = mixer
         dac_tile.blocks[block].UpdateEvent(xrfdc.EVENT_MIXER)
         dac_tile.SetupFIFO(True)

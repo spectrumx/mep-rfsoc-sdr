@@ -1,6 +1,10 @@
 // function_gen_to_dac_tb.sv
-// Step 2.2 + 2.3 + 2.4.1-2.4.5 + 2.5.1-2.5.7 + 2.6.1-2.6.4 comprehensive verification
-// Hierarchical uut.cfg_* references in Step 2.5.4/2.5.5/2.5.6 are intentional
+// Self-checking testbench for function_gen_to_dac: AXIS stream format and
+// continuity, RF-DAC word conversion, AXI4-Lite register access, dynamic
+// configuration updates across the AXI-to-DAC clock crossing, and the
+// waveform-type modes.
+// Hierarchical uut.cfg_* references in the CDC, datapath-config and
+// enable/phase-update tests are intentional
 // white-box checks required to verify CDC synchronizer and bundle-capture behavior.
 `timescale 1ns/1ps
 
@@ -122,7 +126,7 @@ module function_gen_to_dac_tb;
     reg signed [15:0] dec_word3;
     integer has_xz;
 
-    // Step 2.2 variables
+    // AXIS stream monitor and frequency measurement variables
     integer tvalid_cycles;
     integer tvalid_misses;
     integer cycle_count;
@@ -142,7 +146,7 @@ module function_gen_to_dac_tb;
     parameter int MIN_BEATS = 200;
     parameter real FREQ_TOL_PCT = 3.0;
 
-    // Step 2.3 variables
+    // RF-DAC word conversion variables
     integer dac_range_failures;
     integer conv_failures;
     integer dc_failures;
@@ -150,7 +154,7 @@ module function_gen_to_dac_tb;
     reg signed [13:0] sat_val;
     reg signed [13:0] sat_val2;
 
-    // Step 2.5.1: Baseline dynamic-update test variables
+    // Baseline dynamic-update test variables
     integer dynamic_failures;
 
     // Decode helper: extract 4 signed 16-bit words from 64-bit tdata
@@ -186,7 +190,7 @@ module function_gen_to_dac_tb;
         end
     endfunction
 
-        // Step 2.3: Conversion helpers (mirror DUT functions for unit testing)
+        // Conversion helpers (mirror DUT functions for unit testing)
     function automatic signed [13:0] sat_to_signed_14(
         input signed [31:0] v
     );
@@ -245,7 +249,7 @@ module function_gen_to_dac_tb;
         dac_word_from_sample_fs = dac_word_from_sample(sample, 16'h7FFF, 14'd0);
     endfunction
 
-  // AXI4-Lite write task (same-cycle AW/W, Step 2.4.2 compatible)
+  // AXI4-Lite write task (same-cycle AW/W)
     task write_register(
         input [6:0]  addr,
         input [31:0] data
@@ -268,7 +272,7 @@ module function_gen_to_dac_tb;
         s00_axi_bready = 0;
     endtask
 
-    // Step 2.4.2: AW one cycle before W
+    // AW one cycle before W
     task automatic write_aw_before_w(
         input [6:0]  addr,
         input [31:0] data
@@ -292,7 +296,7 @@ module function_gen_to_dac_tb;
         s00_axi_bready = 0;
     endtask
 
-    // Step 2.4.2: W one cycle before AW
+    // W one cycle before AW
     task automatic write_w_before_aw(
         input [6:0]  addr,
         input [31:0] data
@@ -316,7 +320,7 @@ module function_gen_to_dac_tb;
         s00_axi_bready = 0;
     endtask
 
-   // Step 2.4.2: Back-to-back writes with BVALID hold verification
+   // Back-to-back writes with BVALID hold verification
     task automatic write_back_to_back(
         input [6:0]  addr1,
         input [31:0] data1,
@@ -382,7 +386,7 @@ module function_gen_to_dac_tb;
         s00_axi_bready = 0;
     endtask
 
-    // Step 2.4.3: WSTRB-aware write task (same-cycle AW/W with byte strobes)
+    // WSTRB-aware write task (same-cycle AW/W with byte strobes)
     task automatic write_register_wstrb(
         input [6:0]  addr,
         input [31:0] data,
@@ -405,7 +409,7 @@ module function_gen_to_dac_tb;
         s00_axi_bready = 0;
     endtask
 
-    // AXI4-Lite read task (Step 2.4.4: compatible with ARREADY backpressure)
+    // AXI4-Lite read task (compatible with ARREADY backpressure)
     task automatic read_register(
         input  [6:0]  addr,
         output [31:0] rdata
@@ -428,7 +432,7 @@ module function_gen_to_dac_tb;
         s00_axi_rready = 0;
     endtask
 
-    // Step 2.4.4: Read with RREADY backpressure
+    // Read with RREADY backpressure
     // Holds RREADY=0 for stall_cycles after RVALID asserts, verifying
     // that RDATA/RVALID/RRESP remain stable and ARREADY stays low.
     task automatic read_register_rready_stall(
@@ -481,7 +485,7 @@ module function_gen_to_dac_tb;
         rdata = captured_rdata;
     endtask
 
-    // Step 2.5.4: Wait for cfg_req_pending to clear via CDC round-trip
+    // Wait for cfg_req_pending to clear via CDC round-trip
     task wait_cfg_pending_clear;
         input [31:0] max_cycles;
         integer wait_cnt;
@@ -536,7 +540,7 @@ module function_gen_to_dac_tb;
 
         $display("========================================");
         $display("Function Gen to DAC Testbench");
-        $display("Step 2.2 + Step 2.3 + Step 2.4.1-2.4.5 + Step 2.5.1-2.5.7 + Step 2.6.1-2.6.4 Verification");
+        $display("Stream, register, CDC and waveform-mode verification");
         $display("========================================");
         $display("AXIS tdata width: %0d bits", C_M00_AXIS_TDATA_WIDTH);
         $display("Words per beat: %0d", WORDS_PER_BEAT);
@@ -565,7 +569,7 @@ module function_gen_to_dac_tb;
         $display("\nREGISTER READBACK VERIFICATION:");
         $display("----------------------------------------");
 
-        // Step 2.4.1: Register map and readback for all supported addresses
+        // Register map and readback for all supported addresses
         // Register map:
         //   REG_WAVEFORM_TYPE: waveform_type_ctrl
         //   REG_FREQUENCY: frequency_ctrl
@@ -640,10 +644,10 @@ module function_gen_to_dac_tb;
         end else
             $display("  PASS: old compact offset 0x01 is ignored and reads as 0x%08h", rb_data);
 
-        $display("  PASS: All Step 2.4.1 register-map/readback tests passed");
+        $display("  PASS: All register-map/readback tests passed");
 
-        // Step 2.4.2: Independent AW/W write acceptance tests
-        $display("\nSTEP 2.4.2 - AW/W WRITE ACCEPTANCE:");
+        // Independent AW/W write acceptance tests
+        $display("\nAW/W WRITE ACCEPTANCE:");
         $display("----------------------------------------");
         begin
             integer aww_failures;
@@ -696,14 +700,14 @@ module function_gen_to_dac_tb;
                 $display("    PASS: back-to-back write2 (0x0C) = 0x%08h", rb_data);
             $display("    PASS: BVALID held stable for 2 cycles while BREADY=0");
 
-            $display("  PASS: All Step 2.4.2 AW/W write acceptance tests passed");
+            $display("  PASS: All AW/W write acceptance tests passed");
         end
 
-        // Step 2.4.3: WSTRB byte-lane write tests
+        // WSTRB byte-lane write tests
         // CRITICAL: streaming must be disabled during WSTRB tests so that
         // intermediate register values do not disturb the NCO/datapath state.
         // Using phase_ctrl (0x0C) as the test target to avoid changing NCO rate.
-        $display("\nSTEP 2.4.3 - WSTRB BYTE-LANE WRITES:");
+        $display("\nWSTRB BYTE-LANE WRITES:");
         $display("----------------------------------------");
         begin
             integer wstrb_failures;
@@ -788,12 +792,12 @@ module function_gen_to_dac_tb;
                 $display("  FAIL: %0d WSTRB test(s) failed", wstrb_failures);
                 $fatal;
             end else
-                $display("  PASS: All Step 2.4.3 WSTRB byte-lane tests passed");
+                $display("  PASS: All WSTRB byte-lane tests passed");
         end
 
-        // Step 2.4.4: Harden AXI4-Lite reads
+        // Harden AXI4-Lite reads
         // Streaming is still disabled from WSTRB section; read tests run in bus-only mode.
-        $display("\nSTEP 2.4.4 - AXI4-LITE READ HARDENING:");
+        $display("\nAXI4-LITE READ HARDENING:");
         $display("----------------------------------------");
         begin
             integer read_hard_failures;
@@ -918,14 +922,14 @@ module function_gen_to_dac_tb;
                 $display("    PASS: RVALID deasserted, ARREADY re-asserted after handshake");
             end
 
-            $display("  PASS: All Step 2.4.4 read-hardening tests passed");
+            $display("  PASS: All read-hardening tests passed");
         end
 
-        // C1.6: Signed FREQUENCY register and phase-direction checks.
+        // Signed FREQUENCY register and phase-direction checks.
         // Positive frequency must preserve existing direction; negative
         // frequency must reverse the complex phase direction while preserving
         // raw two's-complement AXI readback.
-        $display("\nC1.6 - SIGNED FREQUENCY DIRECTION:");
+        $display("\nSIGNED FREQUENCY DIRECTION:");
         $display("----------------------------------------");
         begin
             reg signed [15:0] pos_i0;
@@ -1113,7 +1117,7 @@ module function_gen_to_dac_tb;
                 prev_last_q = dec_word3;
                 prev_last_valid = 1;
 
-                // Step 2.3: RF-DAC word range check
+                // RF-DAC word range check
                 // After conversion, valid range is [-32768, +32764].
                 if (!has_xz && beat_out_of_range()) begin
                     $display("  Beat %0d: FAIL - RF-DAC word out of range [%d..%d]",
@@ -1162,8 +1166,8 @@ module function_gen_to_dac_tb;
         if (beat_failures > 0) total_failures = total_failures + 1;
         if (dac_range_failures > 0) total_failures = total_failures + 1;
 
-        // Step 2.3: RF-DAC word conversion verification
-        $display("\nSTEP 2.3 - RF-DAC WORD CONVERSION:");
+        // RF-DAC word conversion verification
+        $display("\nRF-DAC WORD CONVERSION:");
         $display("----------------------------------------");
 
       // Unit test conversion function with representative values (full scale, zero offset)
@@ -1495,7 +1499,7 @@ module function_gen_to_dac_tb;
             if (measured_freq > 0) begin
                 real err_pct;
                 err_pct = (measured_freq - expected_freq) / expected_freq * 100.0;
-                $display("  Error: %+.2f %%", err_pct);
+                $display("  Error: %0.2f %%", err_pct);
                 if (err_pct < -FREQ_TOL_PCT || err_pct > FREQ_TOL_PCT) begin
                     $display("  FAIL: frequency error exceeds %.0f%% tolerance", FREQ_TOL_PCT);
                     freq_fail = 1;
@@ -1512,12 +1516,12 @@ module function_gen_to_dac_tb;
         end
         if (freq_fail) total_failures = total_failures + 1;
 
-        // Step 2.5.1: Baseline dynamic-update tests
+        // Baseline dynamic-update tests
         // Characterize current behavior before CDC hardening. These tests
         // only check coarse safety: no X/Z words, no out-of-range words,
         // no malformed all-identical beats for nonzero frequency.
         // Do NOT require deterministic update-boundary behavior here.
-        $display("\nSTEP 2.5.1 - BASELINE DYNAMIC UPDATE TESTS:");
+        $display("\nBASELINE DYNAMIC UPDATE TESTS:");
         $display("----------------------------------------");
         begin
             integer dyn_xz;
@@ -1734,15 +1738,15 @@ module function_gen_to_dac_tb;
                 $display("  FAIL: %0d dynamic update test(s) failed", dynamic_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.5.1 baseline dynamic-update tests passed");
+                $display("  PASS: All baseline dynamic-update tests passed");
         end
 
-        // Step 2.5.4: CDC synchronizer, bundle capture, and acknowledgment
+        // CDC synchronizer, bundle capture, and acknowledgment
         // White-box tests: access uut.cfg_pub_*, uut.cfg_dac_*,
         // uut.cfg_req_pending, uut.cfg_dirty via hierarchical references.
-        // These are localized to Step 2.5.4 CDC tests.
+        // These are localized to the CDC tests.
 
-        $display("\nSTEP 2.5.4 - CDC SYNCHRONIZER AND BUNDLE CAPTURE:");
+        $display("\nCDC SYNCHRONIZER AND BUNDLE CAPTURE:");
         $display("----------------------------------------");
         begin
             integer cfg_failures;
@@ -1957,16 +1961,16 @@ module function_gen_to_dac_tb;
             end
 
             if (cfg_failures > 0) begin
-                $display("  FAIL: %0d Step 2.5.4 test(s) failed", cfg_failures);
+                $display("  FAIL: %0d CDC synchronizer test(s) failed", cfg_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.5.4 CDC synchronizer tests passed");
+                $display("  PASS: All CDC synchronizer tests passed");
         end
 
-      // Step 2.5.5: Datapath consumes DAC-domain config registers
+      // Datapath consumes DAC-domain config registers
         // Verify that stream output reflects cfg_dac_* values after CDC round-trip,
         // and that AXI readback still reports shadow values.
-        $display("\nSTEP 2.5.5 - DATAPATH CONSUMES DAC-DOMAIN CONFIG:");
+        $display("\nDATAPATH CONSUMES DAC-DOMAIN CONFIG:");
         $display("----------------------------------------");
         begin
             integer dp_failures;
@@ -2149,16 +2153,16 @@ module function_gen_to_dac_tb;
             end
 
             if (dp_failures > 0) begin
-                $display("  FAIL: %0d Step 2.5.5 test(s) failed", dp_failures);
+                $display("  FAIL: %0d datapath CDC config test(s) failed", dp_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.5.5 datapath CDC config tests passed");
+                $display("  PASS: All datapath CDC config tests passed");
         end
 
-        // Step 2.5.6: Enable and phase-update semantics
+        // Enable and phase-update semantics
         // Tests: disable stops tvalid, re-enable resumes with deterministic phase,
         // known phase produces expected quadrant, phase change while streaming is safe.
-        $display("\nSTEP 2.5.6 - ENABLE AND PHASE-UPDATE SEMANTICS:");
+        $display("\nENABLE AND PHASE-UPDATE SEMANTICS:");
         $display("----------------------------------------");
         begin
             integer en_phase_failures;
@@ -2425,14 +2429,14 @@ module function_gen_to_dac_tb;
             end
 
             if (en_phase_failures > 0) begin
-                $display("  FAIL: %0d Step 2.5.6 test(s) failed", en_phase_failures);
+                $display("  FAIL: %0d enable and phase-update test(s) failed", en_phase_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.5.6 enable and phase-update tests passed");
+                $display("  PASS: All enable and phase-update tests passed");
         end
 
-        // Step 2.4.5: Reset during partially complete AXI transactions
-        $display("\nSTEP 2.4.5 - RESET DURING TRANSACTIONS:");
+        // Reset during partially complete AXI transactions
+        $display("\nRESET DURING TRANSACTIONS:");
         $display("----------------------------------------");
         begin
             integer rst_failures;
@@ -2660,10 +2664,10 @@ module function_gen_to_dac_tb;
                 $display("  FAIL: %0d reset-during-transaction test(s) failed", rst_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.4.5 reset-during-transaction tests passed");
+                $display("  PASS: All reset-during-transaction tests passed");
         end
 
-        // Step 2.6: Hardware bring-up modes
+        // Hardware bring-up modes
         // Re-enable streaming for mode tests
         write_register(REG_WAVEFORM_TYPE, 32'd1);  // waveform_type=1 (sine)
         write_register(REG_FREQUENCY, 32'd2000000);
@@ -2682,8 +2686,8 @@ module function_gen_to_dac_tb;
         end
         repeat (210) @(posedge m00_axis_aclk);
 
-        // Step 2.6.1: Waveform-type behavior and sine mode pass-through
-        $display("\nSTEP 2.6.1 - WAVEFORM TYPE AND ZERO OUTPUT MODE:");
+        // Waveform-type behavior and sine mode pass-through
+        $display("\nWAVEFORM TYPE AND ZERO OUTPUT MODE:");
         $display("----------------------------------------");
         begin
             integer wf_failures;
@@ -2802,14 +2806,14 @@ module function_gen_to_dac_tb;
             repeat (20) @(posedge m00_axis_aclk);
 
             if (wf_failures > 0) begin
-                $display("  FAIL: %0d Step 2.6.1 test(s) failed", wf_failures);
+                $display("  FAIL: %0d waveform-type test(s) failed", wf_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.6.1 waveform-type tests passed");
+                $display("  PASS: All waveform-type tests passed");
         end
 
-        // Step 2.6.2: DC I/Q output mode
-        $display("\nSTEP 2.6.2 - DC I/Q OUTPUT MODE:");
+        // DC I/Q output mode
+        $display("\nDC I/Q OUTPUT MODE:");
         $display("----------------------------------------");
         begin
             integer dc_failures;
@@ -2969,14 +2973,14 @@ module function_gen_to_dac_tb;
             repeat (10) @(posedge m00_axis_aclk);
 
             if (dc_failures > 0) begin
-                $display("  FAIL: %0d Step 2.6.2 test(s) failed", dc_failures);
+                $display("  FAIL: %0d DC I/Q mode test(s) failed", dc_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.6.2 DC I/Q mode tests passed");
+                $display("  PASS: All DC I/Q mode tests passed");
         end
 
-        // Step 2.6.3: Mode switching while enabled
-        $display("\nSTEP 2.6.3 - MODE SWITCHING WHILE ENABLED:");
+        // Mode switching while enabled
+        $display("\nMODE SWITCHING WHILE ENABLED:");
         $display("----------------------------------------");
         begin
             int switch_failures;
@@ -3167,25 +3171,25 @@ module function_gen_to_dac_tb;
             end
 
             if (switch_failures > 0) begin
-                $display("  FAIL: %0d Step 2.6.3 test(s) failed", switch_failures);
+                $display("  FAIL: %0d mode-switching test(s) failed", switch_failures);
                 total_failures = total_failures + 1;
             end else
-                $display("  PASS: All Step 2.6.3 mode-switching tests passed");
+                $display("  PASS: All mode-switching tests passed");
         end
 
-        // Step 2.6.4: Full Step 2.6 regression checkpoint
-        $display("\nSTEP 2.6.4 - FULL STEP 2.6 REGRESSION CHECKPOINT:");
+        // Waveform-mode regression checkpoint
+        $display("\nWAVEFORM-MODE REGRESSION CHECKPOINT:");
         $display("----------------------------------------");
-        $display("  Sine mode (2.6.1): verified above");
-        $display("  Zero-output mode (2.6.1): verified above");
-        $display("  DC I/Q mode (2.6.2): verified above");
-        $display("  Mode switching (2.6.3): verified above");
-        $display("  Existing Step 2.2-2.5.7 regressions: verified above");
-        $display("  PASS: All Step 2.6 checkpoints satisfied");
+        $display("  Sine mode: verified above");
+        $display("  Zero-output mode: verified above");
+        $display("  DC I/Q mode: verified above");
+        $display("  Mode switching: verified above");
+        $display("  Stream, register and CDC regressions: verified above");
+        $display("  PASS: All waveform-mode checkpoints satisfied");
 
         // Summary
         $display("\n========================================");
-        $display("Step 2.2 + Step 2.3 + Step 2.4.1-2.4.5 + Step 2.5.1-2.5.7 + Step 2.6.1-2.6.4 Summary");
+        $display("Function Gen to DAC Summary");
         $display("========================================");
         $display("  AXIS tdata width: %0d bits (expected 64)", C_M00_AXIS_TDATA_WIDTH);
         $display("  Words per beat: %0d (expected 4)", WORDS_PER_BEAT);
@@ -3258,7 +3262,7 @@ module function_gen_to_dac_tb;
             $display("  PASS: No repeated samples across beat boundaries");
         end
 
-        // Step 2.3 summary checks
+        // RF-DAC word conversion summary checks
         if (dac_range_failures > 0) begin
             $display("  FAIL: %0d RF-DAC word range violation(s)", dac_range_failures);
             total_failures = total_failures + 1;
@@ -3279,7 +3283,8 @@ module function_gen_to_dac_tb;
             $display("FAIL: %0d test(s) failed", total_failures);
             $fatal;
         end else begin
-            $display("PASS: All Step 2.2 + Step 2.3 + Step 2.4.1-2.4.5 + Step 2.5.1-2.5.7 + Step 2.6.1-2.6.4 tests passed");
+            $display("PASS: All function_gen_to_dac tests passed");
+            $display("FUNCTION_GEN_TO_DAC_PASS");
         end
         $display("========================================\n");
 

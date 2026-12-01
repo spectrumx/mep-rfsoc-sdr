@@ -139,10 +139,11 @@ module check_udp_packet_tb;
 
     // Reset generation
     initial begin
-        s00_axi_aresetn = 1;
+        s00_axi_aresetn = 0;
         s01_axis_aresetn = 0;
         m00_axis_aresetn = 0;
         #20;                    // Deassert reset after 20 ns
+        s00_axi_aresetn = 1;
         m00_axis_aresetn = 1;
         s01_axis_aresetn = 1;
     end
@@ -180,7 +181,7 @@ module check_udp_packet_tb;
     // Continuous tready on output
     assign m00_axis_tready = 1'b1;
 
-    // -- Task 2: Monitoring arrays and state variables --
+    // -- Monitoring arrays and state variables --
 
     // Per-packet byte buffer (max 8298 bytes per packet)
     reg [7:0] pkt_byte_stream [0:8192 * 2 + 256 - 1];
@@ -193,14 +194,37 @@ module check_udp_packet_tb;
 
     // Counters and flags
     longint packet_count;
-    longint error_count;
-    longint verified_packets;
+    longint error_count = 0;       // header + payload mismatches across verified packets
+    longint verified_packets = 0;
     bit collecting_pkt;
+
+    // S01 cycle reference for first_sample_adc_clock (radio header bytes
+    // 40-47, stream bytes 82-89). tb_s01_cycle mirrors the DUT's
+    // rising_edge_counter (rising S01 edges since s01_axis_aresetn release).
+    // At each negedge, the beat on s01_axis_tdata is the one the DUT samples
+    // at the next posedge, when it captures the counter's current value.
+    // Samples are an incrementing count, so word0 / 4 identifies the beat.
+    longint tb_s01_cycle;
+    longint beat_present_cycle [0:16383];
+
+    // Count S01 rising edges since reset release
+    always @(posedge s01_axis_aclk or negedge s01_axis_aresetn) begin
+        if (!s01_axis_aresetn)
+            tb_s01_cycle <= 0;
+        else
+            tb_s01_cycle <= tb_s01_cycle + 1;
+    end
+
+    // Record the S01 cycle at which each beat is presented
+    always @(negedge s01_axis_aclk) begin
+        if (s01_axis_aresetn && s01_axis_tvalid && (s01_axis_tdata[1:0] == 2'b00))
+            beat_present_cycle[s01_axis_tdata[15:2]] = tb_s01_cycle;
+    end
 
     // Packet index counter (incremented on each packet completion)
     int packet_index;
 
-    // -- Task 3: Output packet collector --
+    // -- Output packet collector --
     // Collects M00 beats and reconstructs linear byte stream on packet completion.
     always @(posedge m00_axis_aclk) begin
         if (!m00_axis_aresetn) begin
@@ -243,9 +267,9 @@ module check_udp_packet_tb;
         end
     end
 
-    // -- Task 4A: Verification task (print-only diagnostic, first packet) --
-    // Prints expected vs actual Ethernet header bytes for the first packet.
-    // No assertions or failures yet -- purely visual sanity check.
+    // -- Packet verification task --
+    // Prints expected vs actual header bytes for each of packets 1-3.
+    // Header and payload mismatches (printed as NO) are counted in error_count.
     task verify_packet;
         input int pkt_num;
         integer b, i, fail_count;
@@ -256,6 +280,8 @@ module check_udp_packet_tb;
         reg [7:0] exp_payload[0:8191];
         integer ip_sum;
         reg [15:0] ip_word;
+        reg [15:0] exp_first_word;
+        longint exp_first_sample_clock;
 
         // ---- Expected Ethernet header (bytes 0-13) ----
         exp_eth_header[ 0] = 8'hFF;  exp_eth_header[ 1] = 8'hFF;
@@ -329,8 +355,8 @@ module check_udp_packet_tb;
         // frequency_idx = 0
         exp_radio_header[24] = 8'h00; exp_radio_header[25] = 8'h00;
         exp_radio_header[26] = 8'h00; exp_radio_header[27] = 8'h00;
-        // num_subchannels = 0
-        exp_radio_header[28] = 8'h00; exp_radio_header[29] = 8'h00;
+        // num_subchannels = 1 (RTL sends a single subchannel)
+        exp_radio_header[28] = 8'h01; exp_radio_header[29] = 8'h00;
         exp_radio_header[30] = 8'h00; exp_radio_header[31] = 8'h00;
         // pkt_samples = 2048
         exp_radio_header[32] = 2048 & 8'hFF;    // 0x00
@@ -341,8 +367,15 @@ module check_udp_packet_tb;
         // is_complex = 1
         exp_radio_header[38] = 8'h01;
         exp_radio_header[39] = 8'h00;
-        // write_en_clock_count = 0
-        for (i = 40; i <= 47; i = i + 1) exp_radio_header[i] = 8'h00;
+        // write_en_clock_count (first_sample_adc_clock): the S01 cycle at
+        // which the beat holding the packet's first payload sample was
+        // presented to the DUT.
+        exp_first_word = {pkt_byte_stream[107], pkt_byte_stream[106]};
+        exp_first_sample_clock = beat_present_cycle[exp_first_word[15:2]];
+        for (i = 40; i <= 47; i = i + 1)
+            exp_radio_header[i] = (exp_first_sample_clock >> ((i - 40) * 8)) & 8'hFF;
+        $display("[CHK] first_sample_adc_clock expected %0d (first payload word 0x%04x)",
+                 exp_first_sample_clock, exp_first_word);
         // pps_clock_count = 0
         for (i = 48; i <= 55; i = i + 1) exp_radio_header[i] = 8'h00;
         // reserved = 0
@@ -370,10 +403,10 @@ module check_udp_packet_tb;
         for (b = 0; b <= 13; b = b + 1) begin
             if (b < pkt_byte_count) begin
                 if (pkt_byte_stream[b] != exp_eth_header[b])
-                    $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
-                        exp_eth_header[b], pkt_byte_stream[b]);
+                    begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
+                        exp_eth_header[b], pkt_byte_stream[b]); end
             end else begin
-                $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_eth_header[b]);
+                begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_eth_header[b]); end
             end
         end
 
@@ -385,10 +418,10 @@ module check_udp_packet_tb;
             if ((b+14) == 25) continue;  // SKIP byte 25 (IP checksum LSB) - not displayed
             if ((b+14) < pkt_byte_count) begin
                 if (pkt_byte_stream[b+14] != exp_ip_header[b])
-                    $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
-                        exp_ip_header[b], pkt_byte_stream[b+14]);
+                    begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
+                        exp_ip_header[b], pkt_byte_stream[b+14]); end
             end else begin
-                $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_ip_header[b]);
+                begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_ip_header[b]); end
             end
         end
 
@@ -399,10 +432,10 @@ module check_udp_packet_tb;
         for (b = 0; b <= 7; b = b + 1) begin
             if ((b+34) < pkt_byte_count) begin
                 if (pkt_byte_stream[b+34] != exp_udp_header[b])
-                    $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
-                        exp_udp_header[b], pkt_byte_stream[b+34]);
+                    begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
+                        exp_udp_header[b], pkt_byte_stream[b+34]); end
             end else begin
-                $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_udp_header[b]);
+                begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_udp_header[b]); end
             end
         end
 
@@ -411,14 +444,14 @@ module check_udp_packet_tb;
         $display("[CHK]   %-8s  %-10s  %-10s  %-6s", "Byte", "Expected", "Actual", "Status");
         $display("[CHK]   %-8s  %-10s  %-10s  %-6s", "--------", "----------", "----------", "------");
         for (b = 0; b <= 63; b = b + 1) begin
-            if ((b+42) == 51 || (b+42) == 53 || (b+42) == 82) continue;  // SKIP fields - not displayed
-            if ((b+42) == 43 || (b+42) == 83) continue;  // SKIP bytes 1 and 41 of radio header - sample_idx/write_en_clock_count increment correctly
+            if ((b+42) == 51 || (b+42) == 53) continue;  // SKIP fields - not displayed
+            if ((b+42) == 43) continue;  // SKIP byte 1 of radio header - sample_idx increments per packet
             if ((b+42) < pkt_byte_count) begin
                 if (pkt_byte_stream[b+42] != exp_radio_header[b])
-                    $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
-                        exp_radio_header[b], pkt_byte_stream[b+42]);
+                    begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       0x%02x       NO", b,
+                        exp_radio_header[b], pkt_byte_stream[b+42]); end
             end else begin
-                $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_radio_header[b]);
+                begin error_count = error_count + 1; $display("[CHK]   %-8d  0x%02x       (out of bounds)  NO", b, exp_radio_header[b]); end
             end
         end
 
@@ -463,6 +496,8 @@ module check_udp_packet_tb;
                 end
             end
             $display("[CHK] Total failing bytes: %0d out of 8192", fail_count);
+            error_count = error_count + fail_count;
+            verified_packets = verified_packets + 1;
 
     endtask
 
@@ -476,7 +511,8 @@ module check_udp_packet_tb;
 
 
     initial begin
-        s01_axis_tvalid = 1'b0;
+        // TVALID stays high from time zero until all beats are driven
+        s01_axis_tvalid = 1'b1;
         s01_axis_tdata = 64'h0;
 
         // Wait for reset deassertion
@@ -496,7 +532,7 @@ module check_udp_packet_tb;
             s4 = input_sample_count + 3;
 
             s01_axis_tdata = {s4, s3, s2, s1};
-            s01_axis_tvalid = 1'b1;
+            //s01_axis_tvalid = 1'b1;
 
             // Record samples in order (s1 is first, s4 is last)
             if (s01_axis_tready) begin
@@ -517,6 +553,13 @@ module check_udp_packet_tb;
         #50us;
 
         $display("Input stimulus complete: %0d samples driven", input_sample_count);
+        // Pass only if packets 1-3 were verified with no mismatches
+        if ((verified_packets == 3) && (error_count == 0)) begin
+            $display("CHECK_UDP_PACKET_PASS");
+        end else begin
+            $display("FAIL: verified_packets=%0d (expected 3) error_count=%0d",
+                     verified_packets, error_count);
+        end
         $finish;
     end
 
