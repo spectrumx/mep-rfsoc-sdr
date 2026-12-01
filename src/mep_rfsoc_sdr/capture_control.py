@@ -853,6 +853,9 @@ class CaptureController:
                     start_initial_capture(args, self.data)
                 else:
                     set_channel_ctrl(Ctrl.RESET, self.data)
+                # The first "ready" status is published from this state, so
+                # read the controller now (None without one, as before).
+                refresh_pps_sync(self.data)
             except Exception:
                 self.data.state = "error"
                 raise

@@ -230,6 +230,24 @@ class StatusTests(unittest.TestCase):
         cc.refresh_pps_count(data)
         self.assertEqual(cc.status_payload(data)["pps_sync"]["mode"], "bypass")
 
+    def test_first_ready_status_after_initialize_has_pps_sync(self):
+        # The first "ready" publish after startup must carry the controller
+        # state, not null (null means "no controller in the bitstream").
+        for pps_ip, expected in ((FakePpsIp(), "bypass"), (None, None)):
+            controller = cc.CaptureController(cc.CaptureData())
+
+            def fake_init(args, data, overlay_factory=None, pps_ip=pps_ip):
+                data.ol = FakeOverlay(pps_ip)
+                data.f_s = 76_800_000.0
+
+            args = mock.Mock(freq=1090, channels="A")
+            with mock.patch.object(cc, "initialize_hardware", fake_init):
+                controller.initialize(args, start_capture=False)
+            payload = controller.status(refresh=False)
+            self.assertEqual(payload["state"], "ready")
+            got = payload["pps_sync"] and payload["pps_sync"]["mode"]
+            self.assertEqual(got, expected)
+
 
 class FrontEndTests(unittest.TestCase):
     def test_cli_flag_defaults_off(self):

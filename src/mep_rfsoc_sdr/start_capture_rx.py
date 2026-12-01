@@ -443,6 +443,9 @@ def run(args):
             initialize_hardware(args, data)
             data.channels = parse_capture_channels(args.channels)
             start_initial_capture(args, data)
+            # The first "ready" status below carries the controller state
+            # (None without a controller, as before).
+            cc.refresh_pps_sync(data)
             data.state = "ready"
             update_state(data)
             data.accept_commands = True
