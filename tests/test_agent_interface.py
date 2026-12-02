@@ -49,11 +49,22 @@ class StubController:
         self.current["state"] = "inactive"
         return self.status()
 
+    def set_dst_ip(self, value):
+        self.current["network"] = {"src_ip": "192.168.4.99", "dst_ip": value}
+        return self.status()
+
 
 class AgentInterfaceTests(unittest.TestCase):
     def setUp(self):
         self.controller = StubController()
         self.registry = OperationRegistry(self.controller)
+
+    def test_destination_ip_through_config(self):
+        cfg = self.registry.execute("config.get", {})
+        self.assertIsNone(cfg["dst_ip"])          # no handler in the stub yet
+        self.registry.execute("config.set", {"name": "dst_ip", "value": "192.168.4.2"})
+        cfg = self.registry.execute("config.get", {})
+        self.assertEqual((cfg["src_ip"], cfg["dst_ip"]), ("192.168.4.99", "192.168.4.2"))
 
     def test_framing_correlation_and_malformed_json(self):
         request = {

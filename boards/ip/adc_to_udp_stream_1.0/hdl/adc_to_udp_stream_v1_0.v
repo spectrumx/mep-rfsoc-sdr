@@ -23,6 +23,13 @@
 //     uint64_t reserved4;
 //   } __attribute__((__packed__)); 
 //
+// Addresses: the Ethernet and IPv4 source and destination come from the
+// src_mac .. dst_valid ports (arp_icmp_handler, on m00_axis_aclk), which
+// hold them once for the whole interface. A packet whose header is built
+// while dst_valid is low is not sent: its payload is drained from the FIFO
+// as usual, packet_idx and sample_idx advance, and DROPPED_NO_DST counts
+// it. The stream never sends to a broadcast or unresolved address.
+//
 ///////////////////////////////////////////////////////////////////////////////
 
 `timescale 1 ns / 1 ps
@@ -84,6 +91,13 @@ module adc_to_udp_stream_v1_0 #
     output wire m00_axis_tlast,
     input wire m00_axis_tready,
 
+    // Addresses for the header (m00_axis_aclk domain, from arp_icmp_handler)
+    input wire [47:0] src_mac,
+    input wire [31:0] src_ip,
+    input wire [31:0] dst_ip,
+    input wire [47:0] dst_mac,
+    input wire dst_valid,
+
     // ADC Clock
     input wire pps_comp
 );
@@ -113,12 +127,9 @@ module adc_to_udp_stream_v1_0 #
     wire fifo_1_read_en;
 
     // Define the UDP packet 
-    reg [7:0] udp_packet_int[0:41];             // Ethernet frame, IP header, UDP header
     reg [C_M00_AXIS_TDATA_WIDTH-1:0] udp_packet[0:FINAL_STATE];       // 22 words for 64-bit chunks
 
     // Ethernet Header
-    reg [7:0] eth_dst_mac[5:0];                 // Destination MAC address (6 bytes)
-    reg [7:0] eth_src_mac[5:0];                 // Source MAC address (6 bytes)
     reg [7:0] eth_type[1:0];                    // EtherType (e.g., 0x0800 for IPv4)
 
     // Initial IP Header Parts 
@@ -126,9 +137,6 @@ module adc_to_udp_stream_v1_0 #
     reg [15:0] udp_header_length;
     reg [7:0] ip_header[0:19];                  // Array to store 8-bit words of IP header
     reg [7:0] udp_header[0:7];                  // Array to store 8-bit words of UDP header
-    reg [31:0] sum;                             // IP Checksum
-    reg [15:0] word;                            // 16-bit word for summing
-    reg [7:0] eth_dst_mac_lsb[3:0];             // Temp storage for Destination MAC LSB
     reg start_udp_header;
     reg in_udp_header;
     wire update_packet_s01;
@@ -159,7 +167,7 @@ module adc_to_udp_stream_v1_0 #
     reg [C_M00_AXIS_TDATA_WIDTH-1:0] udp_packet_axis_data;           
     reg [C_M00_AXIS_TDATA_WIDTH-1:0] fifo_out_data_prev;           
 
-    // Timer to trigger packet transmission every 100ms
+    // Received-beat and full-buffer counters
     reg [31:0] received_counter_s01;                // 32-bit counter for received AXIS transactions
     reg [31:0] full_buffer_counter;             // 32-bit counter for full buffers
 
@@ -715,21 +723,7 @@ module adc_to_udp_stream_v1_0 #
     // Initialize Ethernet frame, IP header, UDP header
     integer i;
     initial begin
-        // Ethernet frame
-        eth_dst_mac[0] = 8'hFF;
-        eth_dst_mac[1] = 8'hFF;
-        eth_dst_mac[2] = 8'hFF;
-        eth_dst_mac[3] = 8'hFF;
-        eth_dst_mac[4] = 8'hFF;
-        eth_dst_mac[5] = 8'hFF; // Broadcast MAC address
-
-        eth_src_mac[0] = 8'h00;
-        eth_src_mac[1] = 8'h1A;
-        eth_src_mac[2] = 8'h2B;
-        eth_src_mac[3] = 8'h3C;
-        eth_src_mac[4] = 8'h4D;
-        eth_src_mac[5] = 8'h5E; // Source MAC address
-
+        // Ethernet frame (addresses from the src_mac and dst_mac ports)
         eth_type[0] = 8'h08;
         eth_type[1] = 8'h00;    // EtherType for IPv4
 
@@ -744,16 +738,11 @@ module adc_to_udp_stream_v1_0 #
         ip_header[7][7:0] = 8'h00;
         ip_header[8][7:0] = 8'hFF;   // TTL (255) and protocol (UDP)
         ip_header[9][7:0] = 8'h11;
-        ip_header[10][7:0] = 8'hF1;   // Checksum placeholder
-        ip_header[11][7:0] = 8'h9A;
-        ip_header[12][7:0] = 8'hC0;   // Source IP (192.168.4.99)
-        ip_header[13][7:0] = 8'hA8;
-        ip_header[14][7:0] = 8'h04;
-        ip_header[15][7:0] = 8'h63;
-        ip_header[16][7:0] = 8'hC0;   // Destination IP (192.168.4.1) 
-        ip_header[17][7:0] = 8'hA8;
-        ip_header[18][7:0] = 8'h04;
-        ip_header[19][7:0] = 8'h01;  
+        // Bytes 10-19 (checksum, source and destination IP) are not used:
+        // the header takes them from ip_csum and the src_ip/dst_ip ports.
+        for (i = 10; i < 20; i = i + 1) begin
+            ip_header[i] = 8'h00;
+        end
 
         // UDP Header
         udp_header[0][7:0] = UDP_PORT[15:8];
@@ -781,9 +770,6 @@ module adc_to_udp_stream_v1_0 #
         pps_clock_count[63:0] = 64'd0;
 
         // UDP Packet - initialize to 0
-        for (i = 0; i < 42; i = i + 1) begin
-            udp_packet_int[i] = 8'b0;
-        end
         for (i = 0; i <= FINAL_STATE; i = i + 1) begin
             udp_packet[i] = 64'b0;
         end
@@ -855,95 +841,67 @@ module adc_to_udp_stream_v1_0 #
     assign radio_header[62] = 8'd0;
     assign radio_header[63] = 8'd0;
 
-    // Calculate IP Checksum
-    always @(posedge m00_axis_aclk) begin
-        // Reassign static packet on reset
-        if (!m00_axis_aresetn || user_reset_m00 || (update_packet_s01 == 1'b1)) begin
-            sum = 32'b0;
-            ip_header[10] = 8'h0;
-            ip_header[11] = 8'h0;
-        
-            // Sum the IP header in 16-bit words
-            for (i = 0; i < 20; i = i + 2) begin
-                // Concatenate two consecutive bytes to form a 16-bit word
-                word = {ip_header[i], ip_header[i+1]}; // word = ip_header[i+1] << 8 | ip_header[i]
-                sum = sum + word;
-            end
-            
-            sum = sum + (sum >> 16);  // Add upper 16 bits to lower 16 bits
-            sum = ~sum[15:0];  // Take the lower 16 bits and invert them
+    // IPv4 header checksum (RFC 1071) over the constant fields (bytes 0-9)
+    // and the current addresses; bytes 10-11 count as zero.
+    wire [31:0] ip_csum_sum = {16'h0, ip_header[0], ip_header[1]} + {16'h0, ip_header[2], ip_header[3]}
+                            + {16'h0, ip_header[4], ip_header[5]} + {16'h0, ip_header[6], ip_header[7]}
+                            + {16'h0, ip_header[8], ip_header[9]}
+                            + {16'h0, src_ip[31:16]} + {16'h0, src_ip[15:0]}
+                            + {16'h0, dst_ip[31:16]} + {16'h0, dst_ip[15:0]};
+    wire [31:0] ip_csum_fold = {16'h0, ip_csum_sum[15:0]} + {16'h0, ip_csum_sum[31:16]};
+    wire [15:0] ip_csum = ~(ip_csum_fold[15:0] + ip_csum_fold[31:16]);
 
-            // Store the result back in the IP header
-            ip_header[10] = sum[15:8];  // Upper 8 bits
-            ip_header[11] = sum[7:0];   // Lower 8 bits
+    // Header bytes 0-41 (Ethernet, IPv4, UDP) from their current sources.
+    wire [7:0] hdr_b [0:41];
+    genvar gh;
+    generate
+        // Bytes 0-11: destination then source MAC, most significant first
+        for (gh = 0; gh < 6; gh = gh + 1) begin : g_hdr_mac
+            assign hdr_b[gh]     = dst_mac[47 - 8*gh -: 8];
+            assign hdr_b[6 + gh] = src_mac[47 - 8*gh -: 8];
         end
-    end
+        // Bytes 14-23: IPv4 version through protocol
+        for (gh = 0; gh < 10; gh = gh + 1) begin : g_hdr_ip_const
+            assign hdr_b[14 + gh] = ip_header[gh];
+        end
+        // Bytes 26-33: source and destination IP, most significant first
+        for (gh = 0; gh < 4; gh = gh + 1) begin : g_hdr_ip_addr
+            assign hdr_b[26 + gh] = src_ip[31 - 8*gh -: 8];
+            assign hdr_b[30 + gh] = dst_ip[31 - 8*gh -: 8];
+        end
+        // Bytes 34-41: UDP header
+        for (gh = 0; gh < 8; gh = gh + 1) begin : g_hdr_udp
+            assign hdr_b[34 + gh] = udp_header[gh];
+        end
+    endgenerate
+    // Bytes 12-13: EtherType; bytes 24-25: IPv4 header checksum
+    assign hdr_b[12] = eth_type[0];
+    assign hdr_b[13] = eth_type[1];
+    assign hdr_b[24] = ip_csum[15:8];
+    assign hdr_b[25] = ip_csum[7:0];
+
+    // Packet is sent only if the destination was resolved when its header
+    // was built.
+    reg pkt_send;
 
     // Assign Ethernet frame, IP header, UDP header, and payload to output
     always @(posedge m00_axis_aclk) begin
         // Reassign static packet on reset or update
         // Update is triggered when sending a new packet
         if (!m00_axis_aresetn || user_reset_m00 || (update_packet_s01 == 1'b1)) begin
-            // Ethernet Header
-            udp_packet_int[0] <= eth_dst_mac[0];
-            udp_packet_int[1] <= eth_dst_mac[1];
-            udp_packet_int[2] <= eth_dst_mac[2];
-            udp_packet_int[3] <= eth_dst_mac[3];
-            udp_packet_int[4] <= eth_dst_mac[4];
-            udp_packet_int[5] <= eth_dst_mac[5];
-
-            udp_packet_int[6] <= eth_src_mac[0];
-            udp_packet_int[7] <= eth_src_mac[1];
-            udp_packet_int[8] <= eth_src_mac[2];
-            udp_packet_int[9] <= eth_src_mac[3];
-            udp_packet_int[10] <= eth_src_mac[4];
-            udp_packet_int[11] <= eth_src_mac[5];
-
-            udp_packet_int[12] <= eth_type[0];
-            udp_packet_int[13] <= eth_type[1];
-
-            // IP Header
-            udp_packet_int[14] <= ip_header[0];
-            udp_packet_int[15] <= ip_header[1];
-            udp_packet_int[16] <= ip_header[2];
-            udp_packet_int[17] <= ip_header[3];
-            udp_packet_int[18] <= ip_header[4];
-            udp_packet_int[19] <= ip_header[5];
-            udp_packet_int[20] <= ip_header[6];
-            udp_packet_int[21] <= ip_header[7];
-            udp_packet_int[22] <= ip_header[8];
-            udp_packet_int[23] <= ip_header[9];
-            udp_packet_int[24] <= ip_header[10];
-            udp_packet_int[25] <= ip_header[11];
-            udp_packet_int[26] <= ip_header[12];
-            udp_packet_int[27] <= ip_header[13];
-            udp_packet_int[28] <= ip_header[14];
-            udp_packet_int[29] <= ip_header[15];
-            udp_packet_int[30] <= ip_header[16];
-            udp_packet_int[31] <= ip_header[17];
-            udp_packet_int[32] <= ip_header[18];
-            udp_packet_int[33] <= ip_header[19];
-
-            // UDP Header
-            udp_packet_int[34] <= udp_header[0];
-            udp_packet_int[35] <= udp_header[1];
-            udp_packet_int[36] <= udp_header[2];
-            udp_packet_int[37] <= udp_header[3];
-            udp_packet_int[38] <= udp_header[4];
-            udp_packet_int[39] <= udp_header[5];
-            udp_packet_int[40] <= udp_header[6];
-            udp_packet_int[41] <= udp_header[7];
+            // Sample dst_valid with the header: decides if the packet is sent
+            pkt_send <= dst_valid;
 
             // Assign 64-bit udp packet
             // Assumes payload is a least 4 words long
-            udp_packet[0][63:0] <= {udp_packet_int[7], udp_packet_int[6], udp_packet_int[5], udp_packet_int[4], udp_packet_int[3], udp_packet_int[2], udp_packet_int[1], udp_packet_int[0]};
-            udp_packet[1][63:0] <= {udp_packet_int[15], udp_packet_int[14], udp_packet_int[13], udp_packet_int[12], udp_packet_int[11], udp_packet_int[10], udp_packet_int[9], udp_packet_int[8]};
-            udp_packet[2][63:0] <= {udp_packet_int[23], udp_packet_int[22], udp_packet_int[21], udp_packet_int[20], udp_packet_int[19], udp_packet_int[18], udp_packet_int[17], udp_packet_int[16]};
-            udp_packet[3][63:0] <= {udp_packet_int[31], udp_packet_int[30], udp_packet_int[29], udp_packet_int[28], udp_packet_int[27], udp_packet_int[26], udp_packet_int[25], udp_packet_int[24]};
-            udp_packet[4][63:0] <= {udp_packet_int[39], udp_packet_int[38], udp_packet_int[37], udp_packet_int[36], udp_packet_int[35], udp_packet_int[34], udp_packet_int[33], udp_packet_int[32]};
+            udp_packet[0][63:0] <= {hdr_b[7], hdr_b[6], hdr_b[5], hdr_b[4], hdr_b[3], hdr_b[2], hdr_b[1], hdr_b[0]};
+            udp_packet[1][63:0] <= {hdr_b[15], hdr_b[14], hdr_b[13], hdr_b[12], hdr_b[11], hdr_b[10], hdr_b[9], hdr_b[8]};
+            udp_packet[2][63:0] <= {hdr_b[23], hdr_b[22], hdr_b[21], hdr_b[20], hdr_b[19], hdr_b[18], hdr_b[17], hdr_b[16]};
+            udp_packet[3][63:0] <= {hdr_b[31], hdr_b[30], hdr_b[29], hdr_b[28], hdr_b[27], hdr_b[26], hdr_b[25], hdr_b[24]};
+            udp_packet[4][63:0] <= {hdr_b[39], hdr_b[38], hdr_b[37], hdr_b[36], hdr_b[35], hdr_b[34], hdr_b[33], hdr_b[32]};
 
             // Assign radio packet
-            udp_packet[5][63:0] <= {radio_header[5], radio_header[4],radio_header[3], radio_header[2], radio_header[1], radio_header[0], udp_packet_int[41], udp_packet_int[40]};
+            udp_packet[5][63:0] <= {radio_header[5], radio_header[4],radio_header[3], radio_header[2], radio_header[1], radio_header[0], hdr_b[41], hdr_b[40]};
             udp_packet[6][63:0] <= {radio_header[13], radio_header[12], radio_header[11], radio_header[10],radio_header[9], radio_header[8], radio_header[7], radio_header[6]};
             udp_packet[7][63:0] <= {radio_header[21], radio_header[20], radio_header[19], radio_header[18], radio_header[17], radio_header[16], radio_header[15], radio_header[14]};
             udp_packet[8][63:0] <= {radio_header[29], radio_header[28], radio_header[27], radio_header[26], radio_header[25], radio_header[24], radio_header[23], radio_header[22]};
@@ -1012,7 +970,8 @@ module adc_to_udp_stream_v1_0 #
     // it) may advance whenever it is not holding a presented beat. TVALID
     // therefore never waits for TREADY, and a held beat stays stable until
     // TREADY accepts it.
-    wire m00_axis_can_load = m00_axis_tready || !udp_packet_axis_tvalid;
+    // A packet that is not sent drains as if every beat were accepted.
+    wire m00_axis_can_load = m00_axis_tready || !pkt_send || !udp_packet_axis_tvalid;
 
     always @(posedge m00_axis_aclk or negedge m00_axis_aresetn) begin
         if (~m00_axis_aresetn || user_reset_m00) begin
@@ -1113,11 +1072,33 @@ module adc_to_udp_stream_v1_0 #
     end
 
     // AXI4-Stream control signals
-    assign m00_axis_tvalid = udp_packet_axis_tvalid; // Valid when we're in the middle of sending the packet
+    assign m00_axis_tvalid = udp_packet_axis_tvalid && pkt_send; // Valid while sending a packet to a resolved destination
     assign m00_axis_tdata = udp_packet_axis_data;       // Transmit each 64-bit word of the UDP packet
     assign m00_axis_tuser = 1'b0;
     assign m00_axis_tlast = (packet_state == FINAL_STATE) && m00_axis_tvalid; // Mark the last word of the packet
     assign m00_axis_tkeep = m00_axis_tlast ? 8'h03 : 8'hFF;
+
+    //////////////////////////////////////////////////////////////////////////
+    // Packets not sent because the destination was unresolved
+    //////////////////////////////////////////////////////////////////////////
+    reg  [31:0] dropped_no_dst_m00;
+    wire [31:0] dropped_no_dst_s00;
+    // Count headers built while dst_valid is low (M00 domain)
+    always @(posedge m00_axis_aclk) begin
+        if (!m00_axis_aresetn)
+            dropped_no_dst_m00 <= 32'd0;
+        else if (update_packet_s01 && !user_reset_m00 && !dst_valid)
+            dropped_no_dst_m00 <= dropped_no_dst_m00 + 1'b1;
+    end
+    // DROPPED_NO_DST count: M00 to S00 Gray-code CDC
+    xpm_cdc_gray #(
+        .DEST_SYNC_FF(4), .INIT_SYNC_FF(0), .REG_OUTPUT(1),
+        .SIM_ASSERT_CHK(0), .SIM_LOSSLESS_GRAY_CHK(0), .WIDTH(32)
+    ) dropped_no_dst_cdc (
+        .src_clk(m00_axis_aclk), .src_in_bin(dropped_no_dst_m00),
+        .dest_clk(s00_axi_aclk), .dest_out_bin(dropped_no_dst_s00)
+    );
+
     //////////////////////////////////////////////////////////////////////////
     // AXI4-Lite Control Bus
     //////////////////////////////////////////////////////////////////////////
@@ -1126,10 +1107,8 @@ module adc_to_udp_stream_v1_0 #
     localparam [6:0] REG_CTRL                    = 7'h00;
     localparam [6:0] REG_FREQUENCY_IDX           = 7'h04;
     localparam [6:0] REG_RECEIVED_COUNTER        = 7'h08;
-    localparam [6:0] REG_ETH_DST_MAC_LSB         = 7'h0C;
-    localparam [6:0] REG_ETH_DST_MAC_MSB         = 7'h10;
-    localparam [6:0] REG_IP_SRC_ADDR             = 7'h14;
-    localparam [6:0] REG_IP_DST_ADDR             = 7'h18;
+    // 0x0C-0x18 reserved (were ETH_DST_MAC_LSB/MSB, IP_SRC_ADDR, IP_DST_ADDR;
+    // the addresses now come from arp_icmp_handler): read 0, writes ignored.
     localparam [6:0] REG_IP_SRC_PORT             = 7'h1C;
     localparam [6:0] REG_IP_DST_PORT             = 7'h20;
     localparam [6:0] REG_SAMPLE_IDX_OFFSET_LSB   = 7'h24;
@@ -1139,6 +1118,7 @@ module adc_to_udp_stream_v1_0 #
     localparam [6:0] REG_SAMPLE_RATE_NUM_MSB     = 7'h34;
     localparam [6:0] REG_SAMPLE_RATE_DEN_LSB     = 7'h38;
     localparam [6:0] REG_SAMPLE_RATE_DEN_MSB     = 7'h3C;
+    localparam [6:0] REG_DROPPED_NO_DST          = 7'h40;
 
     assign s00_axi_bresp = 2'b00;
     assign s00_axi_rresp = 2'b00;
@@ -1160,18 +1140,10 @@ module adc_to_udp_stream_v1_0 #
 
     // Current register values as 32-bit words, the base for WSTRB merges
     wire [31:0] ctrl_word;
-    wire [31:0] eth_dst_mac_lsb_word;
-    wire [31:0] eth_dst_mac_msb_word;
-    wire [31:0] ip_src_word;
-    wire [31:0] ip_dst_word;
     wire [31:0] udp_src_port_word;
     wire [31:0] udp_dst_port_word;
 
     assign ctrl_word = {30'h0, enable_next_pps_s00, user_reset_s00};
-    assign eth_dst_mac_lsb_word = {eth_dst_mac_lsb[0], eth_dst_mac_lsb[1], eth_dst_mac_lsb[2], eth_dst_mac_lsb[3]};
-    assign eth_dst_mac_msb_word = {16'h0, eth_dst_mac[0], eth_dst_mac[1]};
-    assign ip_src_word = {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
-    assign ip_dst_word = {ip_header[16], ip_header[17], ip_header[18], ip_header[19]};
     assign udp_src_port_word = {16'h0, udp_header[0], udp_header[1]};
     assign udp_dst_port_word = {16'h0, udp_header[2], udp_header[3]};
 
@@ -1211,10 +1183,6 @@ module adc_to_udp_stream_v1_0 #
     wire [31:0] merged_sample_rate_num_msb;
     wire [31:0] merged_sample_rate_den_lsb;
     wire [31:0] merged_sample_rate_den_msb;
-    wire [31:0] merged_eth_dst_mac_lsb;
-    wire [31:0] merged_eth_dst_mac_msb;
-    wire [31:0] merged_ip_src;
-    wire [31:0] merged_ip_dst;
     wire [31:0] merged_udp_src_port;
     wire [31:0] merged_udp_dst_port;
 
@@ -1226,10 +1194,6 @@ module adc_to_udp_stream_v1_0 #
     assign merged_sample_rate_num_msb = apply_wstrb(sample_rate_numerator[63:32], pending_w_data, pending_w_strb);
     assign merged_sample_rate_den_lsb = apply_wstrb(sample_rate_denominator[31:0], pending_w_data, pending_w_strb);
     assign merged_sample_rate_den_msb = apply_wstrb(sample_rate_denominator[63:32], pending_w_data, pending_w_strb);
-    assign merged_eth_dst_mac_lsb = apply_wstrb(eth_dst_mac_lsb_word, pending_w_data, pending_w_strb);
-    assign merged_eth_dst_mac_msb = apply_wstrb(eth_dst_mac_msb_word, pending_w_data, pending_w_strb);
-    assign merged_ip_src          = apply_wstrb(ip_src_word, pending_w_data, pending_w_strb);
-    assign merged_ip_dst          = apply_wstrb(ip_dst_word, pending_w_data, pending_w_strb);
     assign merged_udp_src_port    = apply_wstrb(udp_src_port_word, pending_w_data, pending_w_strb);
     assign merged_udp_dst_port    = apply_wstrb(udp_dst_port_word, pending_w_data, pending_w_strb);
 
@@ -1296,18 +1260,6 @@ module adc_to_udp_stream_v1_0 #
     // with an OKAY write response but leave writable state unchanged.
     always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
         if (~s00_axi_aresetn) begin
-            eth_dst_mac[0] <= 8'hFF;
-            eth_dst_mac[1] <= 8'hFF;
-            eth_dst_mac[2] <= 8'hFF;
-            eth_dst_mac[3] <= 8'hFF;
-            eth_dst_mac[4] <= 8'hFF;
-            eth_dst_mac[5] <= 8'hFF;
-            // Staged LSB resets to the live broadcast value, so committing an
-            // MSB-only write keeps the low four bytes at FF instead of 00.
-            eth_dst_mac_lsb[0] <= 8'hFF;
-            eth_dst_mac_lsb[1] <= 8'hFF;
-            eth_dst_mac_lsb[2] <= 8'hFF;
-            eth_dst_mac_lsb[3] <= 8'hFF;
             sample_rate_numerator[63:0] <= 64'd1228800000;
             sample_rate_denominator[63:0] <= 64'd16;
             frequency_idx[31:0] <= 32'd0;
@@ -1322,32 +1274,6 @@ module adc_to_udp_stream_v1_0 #
                     end
                     REG_FREQUENCY_IDX: begin
                         frequency_idx <= merged_freq_idx;
-                    end
-                    REG_ETH_DST_MAC_LSB: begin
-                        eth_dst_mac_lsb[0] <= merged_eth_dst_mac_lsb[31:24];
-                        eth_dst_mac_lsb[1] <= merged_eth_dst_mac_lsb[23:16];
-                        eth_dst_mac_lsb[2] <= merged_eth_dst_mac_lsb[15:8];
-                        eth_dst_mac_lsb[3] <= merged_eth_dst_mac_lsb[7:0];
-                    end
-                    REG_ETH_DST_MAC_MSB: begin
-                        eth_dst_mac[0] <= merged_eth_dst_mac_msb[15:8];
-                        eth_dst_mac[1] <= merged_eth_dst_mac_msb[7:0];
-                        eth_dst_mac[2] <= eth_dst_mac_lsb[0];
-                        eth_dst_mac[3] <= eth_dst_mac_lsb[1];
-                        eth_dst_mac[4] <= eth_dst_mac_lsb[2];
-                        eth_dst_mac[5] <= eth_dst_mac_lsb[3];
-                    end
-                    REG_IP_SRC_ADDR: begin
-                        ip_header[12] <= merged_ip_src[31:24];
-                        ip_header[13] <= merged_ip_src[23:16];
-                        ip_header[14] <= merged_ip_src[15:8];
-                        ip_header[15] <= merged_ip_src[7:0];
-                    end
-                    REG_IP_DST_ADDR: begin
-                        ip_header[16] <= merged_ip_dst[31:24];
-                        ip_header[17] <= merged_ip_dst[23:16];
-                        ip_header[18] <= merged_ip_dst[15:8];
-                        ip_header[19] <= merged_ip_dst[7:0];
                     end
                     REG_IP_SRC_PORT: begin
                         udp_header[0] <= merged_udp_src_port[15:8];
@@ -1407,10 +1333,6 @@ module adc_to_udp_stream_v1_0 #
                     REG_CTRL: s00_axi_rdata <= {30'h0, enable_next_pps_s00, user_reset_s00};
                     REG_FREQUENCY_IDX: s00_axi_rdata <= frequency_idx;
                     REG_RECEIVED_COUNTER: s00_axi_rdata <= s01_counters_s00[31:0];
-                    REG_ETH_DST_MAC_LSB: s00_axi_rdata <= {eth_dst_mac[2], eth_dst_mac[3], eth_dst_mac[4], eth_dst_mac[5]};
-                    REG_ETH_DST_MAC_MSB: s00_axi_rdata <= {16'h0, eth_dst_mac[0], eth_dst_mac[1]};
-                    REG_IP_SRC_ADDR: s00_axi_rdata <= {ip_header[12], ip_header[13], ip_header[14], ip_header[15]};
-                    REG_IP_DST_ADDR: s00_axi_rdata <= {ip_header[16], ip_header[17], ip_header[18], ip_header[19]};
                     REG_IP_SRC_PORT: s00_axi_rdata <= {16'h0, udp_header[0], udp_header[1]};
                     REG_IP_DST_PORT: s00_axi_rdata <= {16'h0, udp_header[2], udp_header[3]};
                     REG_SAMPLE_IDX_OFFSET_LSB: s00_axi_rdata <= sample_idx_offset[31:0];
@@ -1420,6 +1342,7 @@ module adc_to_udp_stream_v1_0 #
                     REG_SAMPLE_RATE_NUM_MSB: s00_axi_rdata <= sample_rate_numerator[63:32];
                     REG_SAMPLE_RATE_DEN_LSB: s00_axi_rdata <= sample_rate_denominator[31:0];
                     REG_SAMPLE_RATE_DEN_MSB: s00_axi_rdata <= sample_rate_denominator[63:32];
+                    REG_DROPPED_NO_DST: s00_axi_rdata <= dropped_no_dst_s00;
                     default: s00_axi_rdata <= 32'h0;
                 endcase
             end

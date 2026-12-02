@@ -11,6 +11,26 @@ from .capture_control import (
     parse_tx_amplitude_bins,
     parse_tx_offset_mhz,
 )
+from .net_interface import parse_host_ip
+
+
+def _network_field(state, key):
+    return (state.get("network") or {}).get(key) or "n/a"
+
+
+def _network_summary(state):
+    """One line for the 10G interface addresses and the ARP state."""
+    net = state.get("network")
+    if not net:
+        return "no address handler in this bitstream"
+    if net.get("resolved"):
+        arp = "resolved %s%s" % (net.get("dst_mac"), " (stale)" if net.get("stale") else "")
+    else:
+        arp = "UNRESOLVED (streams send nothing)"
+    line = "%s %s -> %s, %s" % (net.get("src_mac"), net.get("src_ip"), net.get("dst_ip"), arp)
+    if net.get("last_error"):
+        line += "\n     last error: %s" % net["last_error"]
+    return line
 
 
 class TuiExit(Enum):
@@ -34,6 +54,9 @@ def validate_configuration_value(name, value):
         return parse_tx_offset_mhz(value)
     if name == "tx_amplitude_bins":
         return parse_tx_amplitude_bins(value)
+    if name in ("src_ip", "dst_ip"):
+        parse_host_ip(value, "source IP" if name == "src_ip" else "destination IP")
+        return value.strip()
     if name == "tx_channel":
         if value not in TX_CHANNEL_CHOICES:
             raise ValueError("TX channel must be one of %s" % (TX_CHANNEL_CHOICES,))
@@ -147,6 +170,8 @@ class ControlTui:
                 ),
                 ("tx_offset_freq_mhz", "TX offset: %s MHz" % state["tx_offset_freq"]),
                 ("tx_amplitude_bins", "TX amplitude: %s bins" % state["tx_amplitude_bins"]),
+                ("src_ip", "10G interface IP: %s" % _network_field(state, "src_ip")),
+                ("dst_ip", "Destination IP: %s" % _network_field(state, "dst_ip")),
                 (None, "Back"),
             ],
         )
@@ -183,6 +208,8 @@ class ControlTui:
             "tx_center_freq_mhz": state["tx_center_freq"],
             "tx_offset_freq_mhz": state["tx_offset_freq"],
             "tx_amplitude_bins": state["tx_amplitude_bins"],
+            "src_ip": _network_field(state, "src_ip"),
+            "dst_ip": _network_field(state, "dst_ip"),
         }
         return values[name]
 
@@ -196,6 +223,8 @@ class ControlTui:
             "tx_center_freq_mhz": self.controller.set_tx_center_freq,
             "tx_offset_freq_mhz": self.controller.set_tx_offset_freq,
             "tx_amplitude_bins": self.controller.set_tx_amplitude,
+            "src_ip": self.controller.set_src_ip,
+            "dst_ip": self.controller.set_dst_ip,
         }
         return methods[name](value)
 
@@ -355,6 +384,7 @@ class ControlTui:
                 "RX: {rx}  IF: {if_mhz:.6f} MHz  metadata: {metadata:.3f} Hz\n"
                 "TX: {tx_state}  channels: {tx_channels}  center: {center} MHz  "
                 "offset: {offset} MHz  amplitude: {amplitude}\n"
+                "10G: {network}\n"
                 "Package: {package}\nBitfile: {bitfile}\n\nRecent events:\n{events}"
             ).format(
                 state=state["state"],
@@ -368,6 +398,7 @@ class ControlTui:
                 center=state["tx_center_freq"],
                 offset=state["tx_offset_freq"],
                 amplitude=state["tx_amplitude_bins"],
+                network=_network_summary(state),
                 package=artifacts["package_version"],
                 bitfile=artifacts["bitfile_path"],
                 events="\n".join(self.events[-5:]),

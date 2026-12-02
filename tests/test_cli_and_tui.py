@@ -43,6 +43,23 @@ class CliAndTuiTests(unittest.TestCase):
             validate_configuration_value("tx_amplitude_bins", "9000")
         self.assertEqual(TuiExit.IPYTHON.value, "ipython")
 
+    def test_tui_ip_fields(self):
+        self.assertEqual(validate_configuration_value("dst_ip", " 192.168.4.2 "), "192.168.4.2")
+        self.assertEqual(validate_configuration_value("src_ip", "192.168.4.98"), "192.168.4.98")
+        for bad in ("192.168.4", "0.0.0.0", "224.0.0.1"):
+            with self.assertRaises(ValueError):
+                validate_configuration_value("dst_ip", bad)
+
+    def test_tui_network_summary(self):
+        from mep_rfsoc_sdr.control_tui import _network_summary
+        self.assertIn("no address handler", _network_summary({"network": None}))
+        net = {"src_mac": "02:4d:45:50:00:01", "src_ip": "192.168.4.99",
+               "dst_ip": "192.168.4.1", "dst_mac": None, "resolved": False,
+               "stale": False, "last_error": "capture start refused: x"}
+        line = _network_summary({"network": net})
+        self.assertIn("UNRESOLVED", line)
+        self.assertIn("capture start refused", line)
+
     def test_ipython_namespace_is_small_and_live(self):
         controller = StubController()
         args = object()

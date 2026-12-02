@@ -4,6 +4,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(git -C "${SCRIPT_DIR}" rev-parse --show-toplevel)"
+# shellcheck source=../../sim_check.bash
+source "${SCRIPT_DIR}/../../sim_check.bash"
 CACHE_DIR="${PROJECT_ROOT}/.cache"
 VIVADO_SETTINGS="/tools/Xilinx/Vivado/2024.1/settings64.sh"
 
@@ -25,6 +27,7 @@ done
 GLBL_V="${XILINX_VIVADO}/data/verilog/src/glbl.v"
 XPM_CDC_SV="${XILINX_VIVADO}/data/ip/xpm/xpm_cdc/hdl/xpm_cdc.sv"
 RESULTS_FILE="${CACHE_DIR}/pps-sync-ctrl-core-sim-results.txt"
+XSIM_LOG="${CACHE_DIR}/pps-sync-ctrl-core-xsim.log"
 SIM_DIR="${SCRIPT_DIR}/xsim.dir"
 
 mkdir -p "${CACHE_DIR}"
@@ -44,9 +47,8 @@ xvlog -sv \
   pps_sync_ctrl_tb.sv
 
 xelab -debug typical pps_sync_ctrl_tb glbl -s pps_sync_ctrl_core_sim
-xsim pps_sync_ctrl_core_sim -runall
+# Check the xsim output from its own completed tee, not RESULTS_FILE,
+# which the background tee may not have flushed yet.
+xsim pps_sync_ctrl_core_sim -runall 2>&1 | tee "${XSIM_LOG}"
 
-if ! grep -q '^PPS_SYNC_CTRL_CORE_PASS$' "${RESULTS_FILE}"; then
-  echo "error: simulation did not report the controller core pass marker" >&2
-  exit 1
-fi
+check_sim_log "${XSIM_LOG}" '^PPS_SYNC_CTRL_CORE_PASS$'

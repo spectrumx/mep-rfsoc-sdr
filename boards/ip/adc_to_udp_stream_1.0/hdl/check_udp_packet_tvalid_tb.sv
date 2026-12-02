@@ -125,6 +125,12 @@ module check_udp_packet_tvalid_tb;
         .m00_axis_tlast(m00_axis_tlast),
         .m00_axis_tready(m00_axis_tready),
 
+        // Header addresses: fixed and always resolved
+        .src_mac(48'h024D_4550_0001),
+        .src_ip(32'hC0A8_0463),
+        .dst_ip(32'hC0A8_0401),
+        .dst_mac(48'h0C42_A1B2_C3D4),
+        .dst_valid(1'b1),
         .pps_comp(1'b1)
     );
 
@@ -304,12 +310,13 @@ module check_udp_packet_tvalid_tb;
         reg [15:0] first_payload_word;
 
         // ---- Expected Ethernet header (bytes 0-13) ----
-        exp_eth_header[ 0] = 8'hFF;  exp_eth_header[ 1] = 8'hFF;
-        exp_eth_header[ 2] = 8'hFF;  exp_eth_header[ 3] = 8'hFF;
-        exp_eth_header[ 4] = 8'hFF;  exp_eth_header[ 5] = 8'hFF;
-        exp_eth_header[ 6] = 8'h00;  exp_eth_header[ 7] = 8'h1A;
-        exp_eth_header[ 8] = 8'h2B;  exp_eth_header[ 9] = 8'h3C;
-        exp_eth_header[10] = 8'h4D;  exp_eth_header[11] = 8'h5E;
+        // destination and source MAC from the dst_mac and src_mac ports
+        exp_eth_header[ 0] = 8'h0C;  exp_eth_header[ 1] = 8'h42;
+        exp_eth_header[ 2] = 8'hA1;  exp_eth_header[ 3] = 8'hB2;
+        exp_eth_header[ 4] = 8'hC3;  exp_eth_header[ 5] = 8'hD4;
+        exp_eth_header[ 6] = 8'h02;  exp_eth_header[ 7] = 8'h4D;
+        exp_eth_header[ 8] = 8'h45;  exp_eth_header[ 9] = 8'h50;
+        exp_eth_header[10] = 8'h00;  exp_eth_header[11] = 8'h01;
         exp_eth_header[12] = 8'h08;  exp_eth_header[13] = 8'h00;
 
         // ---- Expected IPv4 header (bytes 14-33) ----

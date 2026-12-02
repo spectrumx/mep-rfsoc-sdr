@@ -11,6 +11,17 @@ the same edge (`capture.synced_pps`, TUI **Capture on next PPS
 controller in bypass first; reset leaves it as configured. Status includes a
 `pps_sync` object (`null` when the bitstream has no controller).
 
+Status also includes a `network` object (`null` when the bitstream has no
+`arp_icmp_handler_0`): the 10G interface's MAC and IP, the destination IP,
+the destination MAC found by ARP, and whether it is resolved. Every capture
+start waits up to `--arp-timeout` seconds for the destination to answer ARP
+and is refused otherwise (the streams never send to an unresolved or
+broadcast address). The interface and destination IPs are the `src_ip` and
+`dst_ip` settings in the TUI configuration menu and in the agent protocol's
+`config.get` / `config.set`; they can be changed only while RX is inactive.
+The TUI overview shows the addresses and the ARP state on its `10G:` line.
+See `docs/start_capture_icd.md` for the field list.
+
 ## Human control
 
 Launch the TUI (the default mode) with:

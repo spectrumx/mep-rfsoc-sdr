@@ -38,6 +38,7 @@ Commands are published to `rfsoc/command` as JSON objects with two fields:
 | `capture` | — | Immediately start capture on all active channels with sample index reset to zero. Puts the PPS sync controller in bypass first. |
 | `capture_next_pps` | — | Legacy: arm capture to start on the next PPS edge using the stream's next-PPS gate. Sample index is set to `floor((epoch_s + 1) * f_s)`. Puts the PPS sync controller in bypass first. |
 | `capture_synced_pps` | — | Synchronized: start capture on the next PPS edge with the PPS sync controller releasing both RFDC tiles on that edge (no legacy gate). Same timing and sample index as `capture_next_pps`. Requires a bitstream with `pps_sync_ctrl_0`. |
+| (all three starts) | — | First wait up to `--arp-timeout` (default 3 s) for the destination to answer ARP. If it does not, nothing changes, `network.last_error` names the destination, and the status is published. |
 | `set` | `freq_metadata <freq_hz>` | Update the frequency metadata register (`FREQUENCY_IDX`) on all active channels to `round(freq_hz / 1e3)` kHz. Does not reconfigure the ADC NCO. |
 | `set` | `freq_IF <freq_mhz>` | Retune the ADC NCO on all four tile/block pairs to the RF frequency `freq_mhz` (non-negative; the NCO sign follows the Nyquist zone), update sample rate metadata, and update frequency metadata. Frequency is rounded to kHz precision. |
 | `set` | `channel <ch_list>` | Set active channels to a comma-separated list (e.g., `A,B,C,D`). Resets all channels after updating the channel set. |
@@ -45,7 +46,9 @@ Commands are published to `rfsoc/command` as JSON objects with two fields:
 | `set` | `tx_offset_freq <mhz>` | Set the TX function-generator baseband offset frequency. Magnitude must be less than 32 MHz. |
 | `set` | `tx_amplitude <bins>` | Set the TX waveform peak amplitude in DAC bins (0..8191). |
 | `set` | `tx_channel <ch_list>` | Set TX DAC channel(s): `A`, `B`, or `A,B`. Affects subsequent `tx_center_freq`, `tx_offset_freq`, and `tx_amplitude` commands. |
-| `get` | `tlm` | Request the current status telemetry to be published to `rfsoc/status`. |
+| `set` | `dst_ip <a.b.c.d>` | Set the destination IPv4 address of the UDP streams (on the interface's subnet). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
+| `set` | `src_ip <a.b.c.d>` | Set the 10G interface's IPv4 address (stream source, ARP and ping). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
+| `get` | `tlm` | Request the current status telemetry to be published to `rfsoc/status`. `status`, `network`, `src_ip` and `dst_ip` do the same. |
 
 ## Status Telemetry
 
@@ -61,6 +64,7 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `f_s` | number | Current output sample rate in Hz. |
 | `pps_count` | integer | Monotonically increasing PPS counter (max across all channels). |
 | `pps_sync` | object \| null | PPS sync controller status, or `null` if the bitstream has no controller. See below. |
+| `network` | object \| null | 10G interface addresses and ARP state, or `null` if the bitstream has no `arp_icmp_handler_0`. See below. |
 | `channels` | string[] | List of currently active channel identifiers (e.g., `["A", "B"]`). |
 | `tx_channels` | string[] | Currently active TX channel identifiers (e.g., `["A"]`). |
 | `tx_center_freq` | number \| null | TX DAC NCO center frequency in MHz, or `null` if not set. |
@@ -81,12 +85,63 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `tile0`, `tile2` | object | Per tile: `armed`, `started`, `arm_generation`. |
 | `errors` | object | Sticky flags: `late_arm`, `generation_mismatch`, `invalid_command`. |
 
+### `network` object
+
+| Field | Type | Description |
+|---|---|---|
+| `src_mac` | string | Interface MAC (fixed in the bitstream), e.g. `02:4d:45:50:00:01`. |
+| `src_ip`, `dst_ip` | string | Interface and destination IPv4 addresses. |
+| `dst_mac` | string \| null | Destination MAC found by ARP, or `null` while unresolved. |
+| `resolved` | boolean | The streams have a destination MAC and send to it. |
+| `stale` | boolean | Three or more requests in a row went unanswered; the last MAC is still used. |
+| `reply_awaited` | boolean | A request is unanswered. |
+| `unanswered_requests` | integer | Consecutive unanswered requests while resolved (saturates at 255). |
+| `seconds_since_reply` | integer | Seconds since the last accepted ARP reply (saturates at 65535). |
+| `arp_requests`, `arp_resolves` | integer | ARP requests sent and replies accepted. |
+| `dropped_no_dst` | object | Per channel (`A`..`D`): packets not sent because the destination was unresolved. |
+| `last_error` | string \| null | Why the last capture start was refused, or `null`. |
+
 ## Will Message
 
 On unexpected disconnect, the MQTT Will publishes to `rfsoc/status`:
 ```json
 {"state": "offline"}
 ```
+
+## 10G Data Interface: Addresses, ARP and Ping
+
+The FPGA's 10G interface carries the UDP sample streams as unicast frames to
+the destination host's MAC, which the FPGA finds by ARP. It never sends the
+streams to the broadcast address. It also answers ARP requests for its IPv4
+address and ICMP echo requests (ping) sent to it.
+
+- **Addresses:** the interface MAC is fixed in the bitstream (default
+  `02:4d:45:50:00:01`, a locally administered address; set per build with
+  `make build ETH_MAC=...`). The interface IP (default 192.168.4.99) and the
+  destination IP (default 192.168.4.1) are set with `set src_ip` / `set
+  dst_ip` or the `--src-ip` / `--dst-ip` service options. Every board on one
+  LAN needs its own `ETH_MAC`.
+- **Subnet:** the destination must be on the interface's subnet; there is
+  no gateway. The capture host must own the destination IP on its 10G
+  interface and answer ARP for it (the Linux default).
+- **Resolution:** the FPGA sends an ARP request for the destination after
+  startup and after any address change, every second until it is answered,
+  then every 60 s. The refresh also keeps a switch from forgetting the
+  capture host's port. If refreshes go unanswered the last MAC is kept
+  (`stale`) and requests go every second.
+- **Before resolution:** the streams send nothing; each packet built while
+  the destination is unresolved is counted in `dropped_no_dst`. Capture
+  starts wait for resolution (see Commands). The initial capture at service
+  startup does the same; if the destination does not answer, the service
+  still comes up (`ready`) with capture held in reset and `network.last_error`
+  set, and a later start command retries.
+- **Ignored:** broadcast pings, IP options and fragments, and requests that
+  arrive while a reply is pending (one reply at a time; see
+  `boards/ip/arp_icmp_handler_1.0/README.md` for the register map, counters
+  and limits).
+- **Security:** like any ARP client, the FPGA believes the first host on the
+  LAN that answers for the destination IP. Use a dedicated link or VLAN
+  where that matters.
 
 ## Notes
 

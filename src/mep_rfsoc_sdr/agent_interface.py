@@ -111,6 +111,8 @@ CONFIG_SETTERS = {
     "tx_center_freq_mhz": "set_tx_center_freq",
     "tx_offset_freq_mhz": "set_tx_offset_freq",
     "tx_amplitude_bins": "set_tx_amplitude",
+    "src_ip": "set_src_ip",
+    "dst_ip": "set_dst_ip",
 }
 
 
@@ -127,6 +129,8 @@ def _configuration(controller):
         "tx_offset_freq_mhz": state["tx_offset_freq"],
         "tx_amplitude_bins": state["tx_amplitude_bins"],
         "tx_enabled": state["tx_enabled"],
+        "src_ip": (state.get("network") or {}).get("src_ip"),
+        "dst_ip": (state.get("network") or {}).get("dst_ip"),
     }
 
 

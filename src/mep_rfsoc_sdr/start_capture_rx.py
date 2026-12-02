@@ -182,6 +182,16 @@ def get_request_name(args):
 
 
 def handle_command(command, args, data):
+    try:
+        _handle_command(command, args, data)
+    except cc.net.DestinationUnresolved as exc:
+        # The start was refused before anything changed; the status shows
+        # why (network.last_error) and that the destination is unresolved.
+        logging.error("%s refused: %s", command, exc)
+        publish_status(data, f"{command} refused")
+
+
+def _handle_command(command, args, data):
     if command == "reset":
         set_channel_ctrl(Ctrl.RESET, data)
         publish_status(data, "reset")
@@ -232,6 +242,12 @@ def handle_set(args, data):
         set_tx_offset_freq(value, data)
     elif name == "tx_amplitude":
         set_tx_amplitude(value, data)
+    elif name == "src_ip":
+        cc.set_src_ip(value, data)
+        publish_status(data, "set src_ip")
+    elif name == "dst_ip":
+        cc.set_dst_ip(value, data)
+        publish_status(data, "set dst_ip")
     elif name == "tx_channel":
         set_tx_channel(value, data)
     else:
@@ -276,7 +292,7 @@ def set_tx_channel(value, data):
 
 def handle_get(args, data):
     request = get_request_name(args)
-    if request in ("tlm", "status"):
+    if request in ("tlm", "status", "src_ip", "dst_ip", "network"):
         publish_current_status(data, f"get {request}")
     elif isinstance(request, str) and request.startswith("pll_config"):
         publish_pll_config(request, data)

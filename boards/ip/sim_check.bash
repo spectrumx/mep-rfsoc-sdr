@@ -5,6 +5,15 @@
 # simulation only passes when its output contains the testbench's pass
 # marker AND no failure lines.
 #
+# Every check script ends with check_sim_log (or, for a script that only
+# aggregates other checked scripts, report_check_ok), so a passing run
+# always prints one standard line, "SIM CHECK OK: <marker>". Callers such
+# as pi-task can match that line for any script; the specific marker
+# lives only in the script.
+report_check_ok() {
+  echo "SIM CHECK OK: $1"
+}
+
 # check_sim_log <log-file> <marker-ERE>
 check_sim_log() {
   local log="$1" marker="$2" bad
@@ -18,5 +27,5 @@ check_sim_log() {
     echo "error: simulation did not print pass marker ${marker} (${log})" >&2
     return 1
   fi
-  echo "SIM CHECK OK: ${marker}"
+  report_check_ok "${marker}"
 }

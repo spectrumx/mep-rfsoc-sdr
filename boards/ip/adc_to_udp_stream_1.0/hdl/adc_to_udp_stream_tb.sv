@@ -1,7 +1,11 @@
 ///////////////////////////////////////////////////////////////////////////////
-// adc_to_udp_stream_tb.v
+// adc_to_udp_stream_tb.sv
 //
-//  Testbench for adc_to_udp_stream
+//  Stimulus-only testbench for adc_to_udp_stream_v1_0 (no self-checks)
+//  Drives a continuous S01 stream and a PPS that toggles every 100 us,
+//  writes CTRL to start on the next PPS, to reset, and to restart, and
+//  stalls M00 TREADY once. Prints ADC_TO_UDP_STREAM_RUN_COMPLETE when it
+//  finishes; run by sim_adc_to_udp_stream.bash.
 //
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -118,6 +122,12 @@ module adc_to_udp_stream_v1_0_tb;
         .m00_axis_tlast(m00_axis_tlast),
         .m00_axis_tready(m00_axis_tready),
 
+        // Header addresses: fixed and always resolved
+        .src_mac(48'h024D_4550_0001),
+        .src_ip(32'hC0A8_0463),
+        .dst_ip(32'hC0A8_0401),
+        .dst_mac(48'h0C42_A1B2_C3D4),
+        .dst_valid(1'b1),
         .pps_comp(pps_comp)
     );
 
@@ -249,7 +259,7 @@ module adc_to_udp_stream_v1_0_tb;
         @(posedge s00_axi_aclk);
         while (!s00_axi_awready) @(posedge s00_axi_aclk); // Wait until ready
 
-        s00_axi_wdata = 32'h3;  // Set reset high
+        s00_axi_wdata = 32'h3;  // Set reset and enable start on next PPS
         s00_axi_wstrb = 4'hF;   // Write all 4 bytes
         s00_axi_wvalid = 1'b1;  // Write valid
 

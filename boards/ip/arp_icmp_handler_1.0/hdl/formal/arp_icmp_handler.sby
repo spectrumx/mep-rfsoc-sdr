@@ -1,0 +1,46 @@
+# F3 (arp_icmp_handler_rx), F4 (arp_icmp_handler_tx) and F5
+# (arp_icmp_handler_arp): proofs by k-induction, cover traces, and
+# self-tests that must fail. The RAM depth is reduced to 16 words
+# (ADDR_W = 4) and the resolver's timers to a few cycles; the properties do
+# not depend on either. Run by ../formal_arp_icmp_handler.bash.
+[tasks]
+f3 prv rx
+f3_selftest prv rx st3
+f3c cov rx
+f4 prv tx
+f4_selftest prv tx st4
+f4c cov tx
+f5 prv arp
+f5_selftest prv arp st5
+f5c cov arp
+
+[options]
+prv: mode prove
+prv: depth 24
+cov: mode cover
+cov: depth 40
+f5c: depth 60
+
+[engines]
+smtbmc yices
+
+[script]
+st3: read -define FORMAL_SELFTEST_F3
+st4: read -define FORMAL_SELFTEST_F4
+st5: read -define FORMAL_SELFTEST_F5
+rx: read -formal -I. inet_csum.v arp_icmp_handler_rx.v
+tx: read -formal -I. arp_icmp_handler_tx.v
+arp: read -formal -I. arp_icmp_handler_arp.v
+rx: chparam -set ADDR_W 4 arp_icmp_handler_rx
+tx: chparam -set ADDR_W 4 arp_icmp_handler_tx
+arp: chparam -set TICK_CYCLES 2 -set RETRY_MS 2 -set REFRESH_MS 3 -set STALE_MISSES 1 arp_icmp_handler_arp
+rx: prep -top arp_icmp_handler_rx
+tx: prep -top arp_icmp_handler_tx
+arp: prep -top arp_icmp_handler_arp
+
+[files]
+../inet_csum.v
+../arp_icmp_handler_rx.v
+../arp_icmp_handler_tx.v
+../arp_icmp_handler_arp.v
+../arp_icmp_handler_props.vh
