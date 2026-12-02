@@ -1,8 +1,9 @@
 # Known bugs
 
-Open problems found on hardware that are not fixed in this branch. Each entry
-gives the symptom, how it was measured, what is known about the cause, and the
-workaround. IP-level errata for `adc_to_udp_stream` are in
+Open problems found on hardware, and accepted design limits found in
+simulation, that are not fixed in this branch. Each entry gives the symptom,
+how it was measured, what is known about the cause, and the workaround.
+IP-level errata for `adc_to_udp_stream` are in
 `boards/ip/adc_to_udp_stream_1.0/ERRATA.md`.
 
 ## KB-1: synced starts can skew ADC tiles 0 and 2 by one clock
@@ -84,3 +85,57 @@ matching packets on both streams.
 - A real fix needs deterministic cross-tile alignment: RFDC multi-tile
   synchronization (MTS with SYSREF) or a release that crosses into both
   tile clocks deterministically. Planned with the F6 Tier B/C follow-up.
+
+## KB-2: the 10G TX path has no headroom for a saturated fifth source
+
+| | |
+|---|---|
+| Affects | `axis_switch_0` input S04 (`arp_icmp_handler_0` replies) |
+| Streams | all four ADC streams (push-back on `adc_to_udp_stream`) |
+| Size | about 18% of the 10G link is free with four streams |
+| Rate | never with the real handler; only with a source that is always valid |
+| Status | accepted design limit (found in simulation, step 6 of the ARP plan) |
+
+### Symptom
+
+In the TX chain simulation
+(`boards/RFSoC4x2/mep-sdr/sim/tx_chain/sim_tx_chain.bash`), a synthetic
+source on the fifth switch input that sends 1514-byte frames back to back
+without pause makes the stream FIFOs push back on the streams (check T3).
+Frames are still intact and in order; on hardware, push-back on
+`adc_to_udp_stream` loses samples.
+
+### Measurement (simulation, 2026-12-02, 2 ms of traffic per run)
+
+| Run | Fifth input | Link use | Push-back cycles |
+|---|---|---|---|
+| `none` | idle | 81.8% | 0 |
+| `saturated` | always-valid 1514-byte frames | 99.1% | 258659 |
+| `handler_flood_fast` | real handler, 1514-byte pings at line rate | 90.1% | 0 |
+| `handler_flood_max` | real handler, 2048-byte pings at line rate | 92.8% | 0 |
+
+Under the line-rate floods the handler answered 127 requests and dropped
+the rest while busy (1436 of 1563, and 1094 of 1221).
+
+### Cause
+
+The four streams use about 82% of the link, and the round-robin switch
+gives every waiting input a turn, so a source that is always ready takes
+more than the free 18%. The real handler is not such a source: it holds
+one reply at a time and accepts the next request only after that reply
+has left, so it cannot keep its input requesting.
+
+### Impact
+
+- None with the current design: no host traffic makes the handler exceed
+  the free share.
+- Any future source on the switch (another responder, a larger reply
+  buffer, several replies in flight) must keep its rate below the free
+  share, or the ADC streams lose samples.
+
+### Workaround
+
+- Not needed for the handler. A future source needs a rate limit, or a
+  switch arbitration that gives the streams priority.
+- The saturated runs stay in the simulation as a report
+  (`TX_CHAIN_LIMIT` line) so a change in headroom is visible.

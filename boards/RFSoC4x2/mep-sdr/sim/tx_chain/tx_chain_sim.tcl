@@ -37,6 +37,7 @@ close $fh
 add_files -fileset sim_1 [file join $tb_dir tx_chain_tb.sv]
 if {$extra ne "-"} {
     foreach f [split $extra ,] { add_files -fileset sim_1 $f }
+    set_property verilog_define {WITH_HANDLER} [get_filesets sim_1]
 }
 set_property top tx_chain_tb [get_filesets sim_1]
 set_property top_lib xil_defaultlib [get_filesets sim_1]

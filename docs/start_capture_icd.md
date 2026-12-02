@@ -88,6 +88,21 @@ On unexpected disconnect, the MQTT Will publishes to `rfsoc/status`:
 {"state": "offline"}
 ```
 
+## 10G Data Interface: ARP and Ping
+
+The FPGA's 10G interface, which carries the UDP sample streams, also answers
+ARP requests for its IPv4 address and ICMP echo requests (ping) sent to it,
+so a host can resolve and ping it without a static neighbor entry. The UDP
+stream frames are unchanged.
+
+- Address: one per interface, the source MAC and IP of the data frames
+  (the `arp_icmp_handler_0` registers reset to the same values as the
+  streams' source address). This interface does not change them.
+- Ignored: broadcast pings, IP options and fragments, and requests that
+  arrive while a reply is pending (one reply at a time; see
+  `boards/ip/arp_icmp_handler_1.0/README.md` for the register map, counters
+  and limits).
+
 ## Notes
 
 - The `capture_next_pps` and `capture_synced_pps` commands wait for the fractional second to drop below 0.5 before arming, then sleep an additional 100 ms. The sample index offset is computed from `epoch_s + 1`.

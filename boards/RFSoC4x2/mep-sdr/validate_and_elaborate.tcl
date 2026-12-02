@@ -243,7 +243,91 @@ foreach status_pin {tile0_started tile2_started} {
                  "pps_sync_ctrl_0/$status_pin has no fabric consumer"
 }
 
-puts "\n--- 8. Output products, wrapper, and RTL elaboration ---"
+puts "\n--- 8. ARP/ICMP handler integration ---"
+proc intf_peers {pin_path} {
+    set pins [get_bd_intf_pins -quiet $pin_path]
+    if {[llength $pins] != 1} { return {} }
+    set nets [get_bd_intf_nets -quiet -of_objects [lindex $pins 0]]
+    if {[llength $nets] != 1} { return {} }
+    set peers {}
+    foreach p [get_bd_intf_pins -quiet -of_objects [lindex $nets 0]] {
+        set name [string trimleft $p "/"]
+        if {$name ne [string trimleft $pin_path "/"]} { lappend peers $name }
+    }
+    return [lsort $peers]
+}
+set aih_cells [get_bd_cells -quiet arp_icmp_handler_0]
+record_check [expr {[llength $aih_cells] == 1 &&
+                    [get_property VLNV [lindex $aih_cells 0]] eq "user.org:user:arp_icmp_handler:1.0"}] \
+             "one arp_icmp_handler_0 (user.org:user:arp_icmp_handler:1.0)"
+# The board crosses QSFP lane 0's receive pair to GT X0Y7, so the handler
+# receives from XXV core 1 (X0Y7) while core 0 (X0Y4) transmits.
+set xxv [get_bd_cells xxv_ethernet_0]
+record_check [expr {[get_property CONFIG.NUM_OF_CORES $xxv] == 2 &&
+                    [get_property CONFIG.LANE1_GT_LOC $xxv] eq "X0Y4" &&
+                    [get_property CONFIG.LANE2_GT_LOC $xxv] eq "X0Y7"}] \
+             "xxv_ethernet_0 has core 0 on X0Y4 and core 1 on X0Y7"
+record_check [lists_equal [intf_peers arp_icmp_handler_0/S_AXIS_RX] {xxv_ethernet_0/axis_rx_1}] \
+             "handler S_AXIS_RX is fed by xxv_ethernet_0/axis_rx_1 (X0Y7)"
+record_check [lists_equal [intf_peers xxv_ethernet_0/s_axi_1] {ps8_0_axi_periph/M10_AXI}] \
+             "xxv_ethernet_0/s_axi_1 is on ps8_0_axi_periph/M10_AXI"
+record_check [lists_equal [intf_peers arp_icmp_handler_0/M_AXIS_TX] {axis_switch_0/S04_AXIS}] \
+             "handler M_AXIS_TX drives axis_switch_0/S04_AXIS"
+record_check [lists_equal [intf_peers arp_icmp_handler_0/S00_AXI] {ps8_0_axi_periph/M09_AXI}] \
+             "handler S00_AXI is on ps8_0_axi_periph/M09_AXI"
+foreach {sw fifo} {S00_AXIS axis_data_fifo_A/M_AXIS S01_AXIS axis_data_fifo_B/M_AXIS
+                   S02_AXIS axis_data_fifo_C/M_AXIS S03_AXIS axis_data_fifo_D/M_AXIS} {
+    record_check [lists_equal [intf_peers axis_switch_0/$sw] [list $fifo]] \
+                 "axis_switch_0/$sw still fed by $fifo"
+}
+record_check [lists_equal [intf_peers axis_switch_0/M00_AXIS] {axis_data_fifo_0/S_AXIS}] \
+             "axis_switch_0/M00_AXIS still feeds axis_data_fifo_0"
+record_check [lists_equal [intf_peers xxv_ethernet_0/axis_tx_0] {axis_data_fifo_0/M_AXIS}] \
+             "xxv_ethernet_0/axis_tx_0 still fed by axis_data_fifo_0"
+record_check [expr {[get_property CONFIG.NUM_SI [get_bd_cells axis_switch_0]] == 5}] \
+             "axis_switch_0 has 5 inputs"
+foreach {pin ref} {arp_icmp_handler_0/rx_aclk     xxv_ethernet_0/rx_clk_out_1
+                   arp_icmp_handler_0/rx_aclk     xxv_ethernet_0/rx_core_clk_1
+                   arp_icmp_handler_0/rx_reset    xxv_ethernet_0/user_rx_reset_1
+                   arp_icmp_handler_0/tx_aclk     xxv_ethernet_0/tx_clk_out_0
+                   arp_icmp_handler_0/tx_aresetn  axis_switch_0/aresetn
+                   arp_icmp_handler_0/s00_axi_aclk    pps_sync_ctrl_0/s00_axi_aclk
+                   arp_icmp_handler_0/s00_axi_aresetn pps_sync_ctrl_0/s00_axi_aresetn} {
+    set n [pin_net $pin]
+    record_check [expr {$n ne "" && $n eq [pin_net $ref]}] "$pin is on the same net as $ref"
+}
+# Address map: the handler at 0xA0060000/64 KiB and XXV core 1 at
+# 0xA00D0000/64 KiB, every other segment where it was before this change.
+# Entries name a cell or a cell's slave interface.
+set expected_segments {
+    arp_icmp_handler_0 0xA0060000 0x00010000
+    adc_to_udp_stream_A 0xA0030000 0x00010000
+    adc_to_udp_stream_B 0xA0020000 0x00010000
+    adc_to_udp_stream_C 0xA0040000 0x00010000
+    adc_to_udp_stream_D 0xA00C0000 0x00010000
+    function_gen_to_dac_A 0xA0050000 0x00010000
+    function_gen_to_dac_B 0xA0000000 0x00010000
+    pps_sync_ctrl_0 0xA0070000 0x00010000
+    rfdc 0xA0080000 0x00040000
+    xxv_ethernet_0/s_axi_0 0xA0010000 0x00010000
+    xxv_ethernet_0/s_axi_1 0xA00D0000 0x00010000
+}
+foreach {cell offset range} $expected_segments {
+    set found {}
+    foreach segment $all_segments {
+        set slave [get_bd_addr_segs -quiet -of_objects $segment]
+        if {[string match "/${cell}/*" $slave]} { lappend found $segment }
+    }
+    set ok [expr {[llength $found] == 1}]
+    if {$ok} {
+        set seg [lindex $found 0]
+        set ok [expr {[bd_hex_to_int [get_property OFFSET $seg]] == $offset &&
+                      [bd_hex_to_int [get_property RANGE $seg]] == $range}]
+    }
+    record_check $ok "$cell mapped at $offset/$range"
+}
+
+puts "\n--- 9. Output products, wrapper, and RTL elaboration ---"
 set target_result [catch {generate_target all [get_files $bd_file]} \
                          target_error]
 if {$target_result != 0} {

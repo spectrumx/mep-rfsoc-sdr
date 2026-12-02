@@ -1,0 +1,36 @@
+# F3 (arp_icmp_handler_rx) and F4 (arp_icmp_handler_tx): proofs by
+# k-induction, cover traces, and self-tests that must fail. The RAM depth is
+# reduced to 16 words (ADDR_W = 4); the properties do not depend on it.
+# Run by ../formal_arp_icmp_handler.bash.
+[tasks]
+f3 prv rx
+f3_selftest prv rx st3
+f3c cov rx
+f4 prv tx
+f4_selftest prv tx st4
+f4c cov tx
+
+[options]
+prv: mode prove
+prv: depth 24
+cov: mode cover
+cov: depth 40
+
+[engines]
+smtbmc yices
+
+[script]
+st3: read -define FORMAL_SELFTEST_F3
+st4: read -define FORMAL_SELFTEST_F4
+rx: read -formal -I. inet_csum.v arp_icmp_handler_rx.v
+tx: read -formal -I. arp_icmp_handler_tx.v
+rx: chparam -set ADDR_W 4 arp_icmp_handler_rx
+tx: chparam -set ADDR_W 4 arp_icmp_handler_tx
+rx: prep -top arp_icmp_handler_rx
+tx: prep -top arp_icmp_handler_tx
+
+[files]
+../inet_csum.v
+../arp_icmp_handler_rx.v
+../arp_icmp_handler_tx.v
+../arp_icmp_handler_props.vh

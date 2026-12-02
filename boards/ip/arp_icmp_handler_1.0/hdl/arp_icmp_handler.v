@@ -1,0 +1,241 @@
+`timescale 1 ns / 1 ps
+`default_nettype none
+
+// arp_icmp_handler: answers ARP requests for its IPv4 address and ICMP echo
+// requests (ping) on the 10G interface. Written from the specifications
+// (RFC 826, 791, 792, 1071, 1624; IEEE 802.3; AMD PG210).
+//
+// Top level: wiring only. Every clock-domain crossing is an XPM primitive
+// instantiated here or in arp_icmp_handler_regs:
+//   rx_aclk  (MAC RX clock): arp_icmp_handler_rx, RAM write port
+//   tx_aclk  (MAC TX clock): arp_icmp_handler_tx, RAM read port
+//   s00_axi_aclk:            arp_icmp_handler_regs
+//
+// s_axis_rx: the MAC's RX stream (no tready; tuser = bad frame at tlast).
+// m_axis_tx: replies, one frame at a time, to a switch input.
+module arp_icmp_handler #(
+    parameter integer ADDR_W = 8,                  // reply RAM 2**ADDR_W x 64
+    parameter integer C_S00_AXI_DATA_WIDTH = 32,
+    parameter integer C_S00_AXI_ADDR_WIDTH = 5,
+    parameter [47:0]  DEFAULT_MAC = 48'h001A_2B3C_4D5E,
+    parameter [31:0]  DEFAULT_IP = 32'hC0A8_0463
+) (
+    input  wire                            s00_axi_aclk,
+    input  wire                            s00_axi_aresetn,
+    input  wire [C_S00_AXI_ADDR_WIDTH-1:0] s00_axi_awaddr,
+    input  wire [2:0]                      s00_axi_awprot,
+    input  wire                            s00_axi_awvalid,
+    output wire                            s00_axi_awready,
+    input  wire [C_S00_AXI_DATA_WIDTH-1:0] s00_axi_wdata,
+    input  wire [3:0]                      s00_axi_wstrb,
+    input  wire                            s00_axi_wvalid,
+    output wire                            s00_axi_wready,
+    output wire [1:0]                      s00_axi_bresp,
+    output wire                            s00_axi_bvalid,
+    input  wire                            s00_axi_bready,
+    input  wire [C_S00_AXI_ADDR_WIDTH-1:0] s00_axi_araddr,
+    input  wire [2:0]                      s00_axi_arprot,
+    input  wire                            s00_axi_arvalid,
+    output wire                            s00_axi_arready,
+    output wire [C_S00_AXI_DATA_WIDTH-1:0] s00_axi_rdata,
+    output wire [1:0]                      s00_axi_rresp,
+    output wire                            s00_axi_rvalid,
+    input  wire                            s00_axi_rready,
+
+    input  wire                            rx_aclk,
+    input  wire                            rx_reset,       // active high
+    input  wire                            s_axis_rx_tvalid,
+    input  wire [63:0]                     s_axis_rx_tdata,
+    input  wire [7:0]                      s_axis_rx_tkeep,
+    input  wire                            s_axis_rx_tlast,
+    input  wire                            s_axis_rx_tuser,
+
+    input  wire                            tx_aclk,
+    input  wire                            tx_aresetn,
+    output wire                            m_axis_tx_tvalid,
+    input  wire                            m_axis_tx_tready,
+    output wire [63:0]                     m_axis_tx_tdata,
+    output wire [7:0]                      m_axis_tx_tkeep,
+    output wire                            m_axis_tx_tlast
+);
+    localparam integer HS_W = ADDR_W + 186;
+
+    // ------------------------------------------------------------------
+    // Resets: the RX reset comes from the MAC and is synchronized here; the
+    // TX reset is already synchronous to tx_aclk.
+    // ------------------------------------------------------------------
+    wire rx_rst;
+    xpm_cdc_async_rst #(
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .RST_ACTIVE_HIGH(1)
+    ) u_rx_rst (
+        .src_arst(rx_reset),
+        .dest_clk(rx_aclk),
+        .dest_arst(rx_rst)
+    );
+    wire tx_rst = !tx_aresetn;
+
+    // ------------------------------------------------------------------
+    // Registers
+    // ------------------------------------------------------------------
+    wire        cfg_arp_en, cfg_icmp_en;
+    wire [47:0] cfg_mac;
+    wire [31:0] cfg_ip;
+    wire [31:0] cnt_arp, cnt_icmp, cnt_drop;
+
+    arp_icmp_handler_regs #(
+        .C_S00_AXI_ADDR_WIDTH(C_S00_AXI_ADDR_WIDTH),
+        .DEFAULT_MAC(DEFAULT_MAC),
+        .DEFAULT_IP(DEFAULT_IP)
+    ) u_regs (
+        .s00_axi_aclk(s00_axi_aclk),
+        .s00_axi_aresetn(s00_axi_aresetn),
+        .s00_axi_awaddr(s00_axi_awaddr),
+        .s00_axi_awvalid(s00_axi_awvalid),
+        .s00_axi_awready(s00_axi_awready),
+        .s00_axi_wdata(s00_axi_wdata),
+        .s00_axi_wstrb(s00_axi_wstrb),
+        .s00_axi_wvalid(s00_axi_wvalid),
+        .s00_axi_wready(s00_axi_wready),
+        .s00_axi_bresp(s00_axi_bresp),
+        .s00_axi_bvalid(s00_axi_bvalid),
+        .s00_axi_bready(s00_axi_bready),
+        .s00_axi_araddr(s00_axi_araddr),
+        .s00_axi_arvalid(s00_axi_arvalid),
+        .s00_axi_arready(s00_axi_arready),
+        .s00_axi_rdata(s00_axi_rdata),
+        .s00_axi_rresp(s00_axi_rresp),
+        .s00_axi_rvalid(s00_axi_rvalid),
+        .s00_axi_rready(s00_axi_rready),
+        .rx_clk(rx_aclk),
+        .rx_rst(rx_rst),
+        .cfg_arp_en(cfg_arp_en),
+        .cfg_icmp_en(cfg_icmp_en),
+        .cfg_mac(cfg_mac),
+        .cfg_ip(cfg_ip),
+        .cnt_arp(cnt_arp),
+        .cnt_icmp(cnt_icmp),
+        .cnt_drop(cnt_drop)
+    );
+
+    // ------------------------------------------------------------------
+    // RX side
+    // ------------------------------------------------------------------
+    wire              ram_we;
+    wire [ADDR_W-1:0] ram_waddr;
+    wire [63:0]       ram_din;
+    wire              hs_send, hs_rcv;
+    wire [HS_W-1:0]   hs_src;
+
+    arp_icmp_handler_rx #(
+        .ADDR_W(ADDR_W),
+        .HS_W(HS_W)
+    ) u_rx (
+        .clk(rx_aclk),
+        .rst(rx_rst),
+        .cfg_arp_en(cfg_arp_en),
+        .cfg_icmp_en(cfg_icmp_en),
+        .cfg_mac(cfg_mac),
+        .cfg_ip(cfg_ip),
+        .s_tvalid(s_axis_rx_tvalid),
+        .s_tdata(s_axis_rx_tdata),
+        .s_tkeep(s_axis_rx_tkeep),
+        .s_tlast(s_axis_rx_tlast),
+        .s_tuser(s_axis_rx_tuser),
+        .ram_we(ram_we),
+        .ram_addr(ram_waddr),
+        .ram_din(ram_din),
+        .hs_send(hs_send),
+        .hs_rcv(hs_rcv),
+        .hs_data(hs_src),
+        .cnt_arp(cnt_arp),
+        .cnt_icmp(cnt_icmp),
+        .cnt_drop(cnt_drop)
+    );
+
+    // ------------------------------------------------------------------
+    // Reply RAM (RX writes, TX reads) and the reply handoff
+    // ------------------------------------------------------------------
+    wire              ram_re;
+    wire [ADDR_W-1:0] ram_raddr;
+    wire [63:0]       ram_dout;
+
+    xpm_memory_sdpram #(
+        .ADDR_WIDTH_A(ADDR_W),
+        .ADDR_WIDTH_B(ADDR_W),
+        .BYTE_WRITE_WIDTH_A(64),
+        .CLOCKING_MODE("independent_clock"),
+        .MEMORY_INIT_FILE("none"),
+        .MEMORY_PRIMITIVE("auto"),
+        .MEMORY_SIZE(64 * (1 << ADDR_W)),
+        .MESSAGE_CONTROL(0),
+        .READ_DATA_WIDTH_B(64),
+        .READ_LATENCY_B(1),
+        .USE_MEM_INIT(0),
+        .WRITE_DATA_WIDTH_A(64),
+        .WRITE_MODE_B("no_change")
+    ) u_reply_ram (
+        .clka(rx_aclk),
+        .ena(1'b1),
+        .wea(ram_we),
+        .addra(ram_waddr),
+        .dina(ram_din),
+        .clkb(tx_aclk),
+        .rstb(1'b0),
+        .enb(ram_re),
+        .regceb(1'b1),
+        .addrb(ram_raddr),
+        .doutb(ram_dout),
+        .sleep(1'b0),
+        .injectsbiterra(1'b0),
+        .injectdbiterra(1'b0),
+        .sbiterrb(),
+        .dbiterrb()
+    );
+
+    wire            hs_req, hs_ack;
+    wire [HS_W-1:0] hs_dest;
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(1),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(HS_W)
+    ) u_reply_cdc (
+        .src_clk(rx_aclk),
+        .src_in(hs_src),
+        .src_send(hs_send),
+        .src_rcv(hs_rcv),
+        .dest_clk(tx_aclk),
+        .dest_req(hs_req),
+        .dest_ack(hs_ack),
+        .dest_out(hs_dest)
+    );
+
+    // ------------------------------------------------------------------
+    // TX side
+    // ------------------------------------------------------------------
+    arp_icmp_handler_tx #(
+        .ADDR_W(ADDR_W),
+        .HS_W(HS_W)
+    ) u_tx (
+        .clk(tx_aclk),
+        .rst(tx_rst),
+        .hs_req(hs_req),
+        .hs_data(hs_dest),
+        .hs_ack(hs_ack),
+        .ram_en(ram_re),
+        .ram_addr(ram_raddr),
+        .ram_dout(ram_dout),
+        .m_tvalid(m_axis_tx_tvalid),
+        .m_tready(m_axis_tx_tready),
+        .m_tdata(m_axis_tx_tdata),
+        .m_tkeep(m_axis_tx_tkeep),
+        .m_tlast(m_axis_tx_tlast)
+    );
+endmodule
+
+`default_nettype wire

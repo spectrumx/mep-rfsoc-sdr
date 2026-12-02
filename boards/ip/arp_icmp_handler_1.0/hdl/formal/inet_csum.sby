@@ -1,0 +1,30 @@
+# F1 (inet_csum) and F2 (inet_csum_update) proofs and cover traces, plus
+# self-tests that must fail. Run by ../formal_arp_icmp_handler.bash.
+[tasks]
+f1 prv t1
+f1_selftest prv t1 st1
+f1c cov t1
+f2 prv t2
+f2_selftest prv t2 st2
+f2c cov t2
+
+[options]
+prv: mode prove
+cov: mode cover
+cov: depth 4
+
+[engines]
+smtbmc yices
+
+[script]
+st1: read -define FORMAL_SELFTEST_F1
+st2: read -define FORMAL_SELFTEST_F2
+t1: read -formal -I. inet_csum.v
+t2: read -formal -I. inet_csum.v check_inet_csum_update.v
+t1: prep -top inet_csum
+t2: prep -top check_inet_csum_update
+
+[files]
+../inet_csum.v
+../arp_icmp_handler_props.vh
+check_inet_csum_update.v

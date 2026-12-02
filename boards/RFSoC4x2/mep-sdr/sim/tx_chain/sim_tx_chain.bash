@@ -53,8 +53,17 @@ else
     "aligned:NUM_SI=5,REPLY_MODE=0,SEED=5,ALIGNED=1,MAC_RAND_STALL_PCT=5"
     "saturated:NUM_SI=5,REPLY_MODE=2,SEED=4"
     "saturated_aligned:NUM_SI=5,REPLY_MODE=2,SEED=6,ALIGNED=1,MAC_RAND_STALL_PCT=5"
+    "handler_flood:NUM_SI=5,REPLY_MODE=1,SEED=7,PING_PERIOD=1600"
+    "handler_flood_fast:NUM_SI=5,REPLY_MODE=1,SEED=8,PING_PERIOD=200,ALIGNED=1,MAC_RAND_STALL_PCT=5"
+    "handler_flood_max:NUM_SI=5,REPLY_MODE=1,SEED=9,PING_PERIOD=256,PING_LEN=2048,ALIGNED=1,MAC_RAND_STALL_PCT=5"
     "selftest:NUM_SI=5,REPLY_MODE=0,SEED=1,TRAFFIC_US=400,SELFTEST=1"
   )
+fi
+
+# With five inputs the real handler is compiled in for the REPLY_MODE=1 runs.
+if [[ "${NUM_SI}" == "5" && -z "${TX_CHAIN_EXTRA_SRCS:-}" ]]; then
+  H="${PROJECT_ROOT}/boards/ip/arp_icmp_handler_1.0/hdl"
+  TX_CHAIN_EXTRA_SRCS="${H}/inet_csum.v,${H}/arp_icmp_handler_rx.v,${H}/arp_icmp_handler_tx.v,${H}/arp_icmp_handler_regs.v,${H}/arp_icmp_handler.v"
 fi
 
 echo "GATE COMMAND: ${SCRIPT_DIR}/sim_tx_chain.bash (NUM_SI=${NUM_SI}, ${#RUNS[@]} runs)" | tee "${LOG}"
@@ -80,6 +89,27 @@ for run in "${RUNS[@]}"; do
     missing=1
   fi
 done
+# Five inputs, no reply traffic: same stream FIFO peaks and data use as the
+# four-input switch (step 0 baseline, see baseline_four_input.txt).
+if [[ "${NUM_SI}" == "5" ]]; then
+  while read -r name fifo use out; do
+    [[ -z "${name}" || "${name}" == \#* ]] && continue
+    got="$(awk -v n="${name}" '
+        index($0, "TX_CHAIN_RUN_START " n " ") == 1 {on=1}
+        on && /^TX_CHAIN_RESULT stream_fifo_max_beats=/ {
+          split($2, a, "="); split($3, b, "="); f=a[2]; o=b[2]}
+        on && /^TX_CHAIN_RESULT link_use=/ {split($3, c, "="); u=c[2]}
+        $0 == "TX_CHAIN_RUN_END " n {on=0}
+        END {print f, u, o}' "${LOG}")"
+    read -r gfifo guse gout <<< "${got}"
+    if [[ "${gfifo}" == "${fifo}" && "${guse}" == "${use}" ]]; then
+      echo "TX_CHAIN_BASELINE_MATCH ${name} stream_fifo=${gfifo} data_use=${guse} out_fifo=${gout} (four inputs: ${out})" | tee -a "${LOG}"
+    else
+      echo "FAIL: run ${name} stream_fifo=${gfifo:-?} data_use=${guse:-?} differ from the four-input baseline ${fifo} ${use}" | tee -a "${LOG}"
+      missing=1
+    fi
+  done < "${SCRIPT_DIR}/baseline_four_input.txt"
+fi
 if [[ "${missing}" -eq 0 ]]; then
   echo "TX_CHAIN_PASS" | tee -a "${LOG}"
 fi
