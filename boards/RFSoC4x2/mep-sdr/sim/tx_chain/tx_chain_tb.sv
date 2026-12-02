@@ -1,0 +1,462 @@
+// TX chain simulation: the logic downstream of adc_to_udp_stream.
+//
+// Four stream models -> stream FIFOs (axis_data_fifo, as axis_data_fifo_A-D)
+// -> txc_switch (axis_switch_0) -> txc_out_fifo (axis_data_fifo_0) -> a model of
+// the XXV TX interface. With NUM_SI = 5 a reply source drives the fifth
+// switch input, as the ARP/ICMP handler does in the block design.
+//
+// Checks (plan section 5.5):
+//   T1 every frame at the MAC equals a source frame, byte for byte, in order
+//   T2 tvalid never drops inside a frame at the MAC
+//   T3 the stream FIFOs never push back on their source (adc_to_udp_stream)
+//      and no stream frame is due while the previous one is still sending
+//   T4 frames out per source equal frames in
+//   T5 FIFO occupancy and link use are reported
+//   T6 a reply waits at most four data frames plus one reply for the switch
+//
+// REPLY_MODE: 0 none, 2 saturated (an always-valid source of back-to-back
+// 1514-byte frames, worse than any host can cause), 1 the real handler
+// (arp_icmp_handler, compiled in with WITH_HANDLER).
+`timescale 1ns / 1ps
+`default_nettype none
+
+module tx_chain_tb #(
+    parameter integer NUM_SI = 4,
+    parameter integer REPLY_MODE = 0,
+    parameter integer SEED = 1,
+    parameter integer TRAFFIC_US = 2000,
+    parameter integer MAC_RAND_STALL_PCT = 0,
+    parameter integer STREAM_PERIOD = 5000,   // cycles per frame (32 us)
+    parameter integer ALIGNED = 0,            // 1: all streams start together
+    parameter integer SELFTEST = 0            // 1: corrupt one MAC-side byte;
+                                              //    the run passes only if T1
+                                              //    catches it
+);
+    localparam integer NS = 4;
+    localparam integer NSRC = 5;              // index 4: reply source
+    localparam integer FRAME_BEATS = 1038;    // 8298 bytes
+    localparam [7:0] FRAME_LAST_KEEP = 8'h03;
+    localparam integer REPLY_BEATS = 190;     // 1514 bytes
+    localparam [7:0] REPLY_LAST_KEEP = 8'h03;
+    localparam integer MAC_IFG = 3;           // preamble + gap + FCS, cycles
+    localparam integer T6_LIMIT = NS * (FRAME_BEATS + MAC_IFG)
+                                  + REPLY_BEATS + MAC_IFG + 64;
+    localparam integer TRAFFIC_CYCLES = (TRAFFIC_US * 625) / 4;  // 156.25 MHz
+
+    reg clk = 1'b0;
+    always #3.2 clk = ~clk;
+    reg aresetn = 1'b0;
+    reg traffic = 1'b0;
+    integer cycle = 0;
+    always @(posedge clk) cycle <= cycle + 1;
+
+    function automatic [63:0] beat_data(input integer src, input integer frame,
+                                        input integer beat);
+        reg [15:0] mix;
+        begin
+            mix = frame * 7 + beat * 13 + src * 101 + SEED;
+            beat_data = {8'hA5 ^ src[7:0], src[7:0], frame[15:0], beat[15:0], mix};
+        end
+    endfunction
+
+    function automatic integer frame_beats(input integer src);
+        frame_beats = (src == NS) ? REPLY_BEATS : FRAME_BEATS;
+    endfunction
+
+    function automatic [7:0] last_keep(input integer src);
+        last_keep = (src == NS) ? REPLY_LAST_KEEP : FRAME_LAST_KEEP;
+    endfunction
+
+    // ------------------------------------------------------------------
+    // Sources
+    // ------------------------------------------------------------------
+    reg  [NSRC-1:0] src_tvalid;
+    wire [NSRC-1:0] src_tready;
+    reg  [63:0]     src_tdata [0:NSRC-1];
+    reg  [7:0]      src_tkeep [0:NSRC-1];
+    reg  [NSRC-1:0] src_tlast;
+
+    integer frames_in   [0:NSRC-1];
+    integer push_back   [0:NSRC-1];   // T3: cycles with tvalid && !tready
+    integer overruns    [0:NSRC-1];   // T3: frame due while still sending
+    integer reply_wait_max = 0;       // T6
+    integer reply_wait_start = 0;
+    reg     reply_waiting = 1'b0;
+
+    genvar gs;
+    generate
+        for (gs = 0; gs < NSRC; gs = gs + 1) begin : g_src
+            localparam integer S = gs;
+            localparam integer ACTIVE = (S < NS) ? 1
+                                      : ((NUM_SI == 5 && REPLY_MODE == 2) ? 1 : 0);
+            integer beat;
+            integer frame_id;
+            integer next_frame;
+            integer t_next;
+            integer phase;
+            reg finishing;
+            reg start;
+            initial begin
+                phase = ALIGNED ? S : ($urandom(SEED * 1000 + S) % STREAM_PERIOD);
+                frames_in[S] = 0;
+                push_back[S] = 0;
+                overruns[S] = 0;
+            end
+            always @(posedge clk) begin
+                if (!aresetn) begin
+                    src_tvalid[S] <= 1'b0;
+                    src_tlast[S] <= 1'b0;
+                    src_tdata[S] <= 64'd0;
+                    src_tkeep[S] <= 8'd0;
+                    beat = 0;
+                    frame_id = 0;
+                    next_frame = 0;
+                    t_next = -1;
+                end else begin
+                    if (src_tvalid[S] && !src_tready[S])
+                        push_back[S] = push_back[S] + 1;
+                    finishing = src_tvalid[S] && src_tready[S]
+                                && (beat == frame_beats(S) - 1);
+                    if (src_tvalid[S] && src_tready[S]) begin
+                        if (finishing) begin
+                            src_tvalid[S] <= 1'b0;
+                            src_tlast[S] <= 1'b0;
+                            frames_in[S] = frames_in[S] + 1;
+                        end else begin
+                            beat = beat + 1;
+                            src_tdata[S] <= beat_data(S, frame_id, beat);
+                            src_tlast[S] <= (beat == frame_beats(S) - 1);
+                            src_tkeep[S] <= (beat == frame_beats(S) - 1)
+                                            ? last_keep(S) : 8'hFF;
+                        end
+                    end
+                    // Start of the next frame: data streams on a fixed
+                    // cadence (as the ADC fills), the reply source back to
+                    // back.
+                    start = 1'b0;
+                    if (ACTIVE != 0 && traffic) begin
+                        if (S < NS) begin
+                            if (t_next < 0)
+                                t_next = cycle + phase;
+                            if (cycle >= t_next) begin
+                                t_next = t_next + STREAM_PERIOD;
+                                if (src_tvalid[S] && !finishing)
+                                    overruns[S] = overruns[S] + 1;
+                                else
+                                    start = 1'b1;
+                            end
+                        end else if (!src_tvalid[S] || finishing) begin
+                            start = 1'b1;
+                        end
+                    end
+                    if (start) begin
+                        beat = 0;
+                        frame_id = next_frame;
+                        next_frame = next_frame + 1;
+                        src_tvalid[S] <= 1'b1;
+                        src_tdata[S] <= beat_data(S, frame_id, 0);
+                        src_tkeep[S] <= 8'hFF;
+                        src_tlast[S] <= 1'b0;
+                    end
+                end
+            end
+        end
+    endgenerate
+
+    // T6: wait of each reply frame for its first beat to be accepted.
+    always @(posedge clk) begin
+        if (aresetn && NUM_SI == 5) begin
+            if (src_tvalid[NS] && !reply_waiting && g_src[NS].beat == 0) begin
+                reply_waiting = 1'b1;
+                reply_wait_start = cycle;
+            end
+            if (reply_waiting && src_tvalid[NS] && src_tready[NS]) begin
+                reply_waiting = 1'b0;
+                if (cycle - reply_wait_start > reply_wait_max)
+                    reply_wait_max = cycle - reply_wait_start;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // DUT: stream FIFOs, switch, output FIFO (Xilinx IP, block design
+    // settings)
+    // ------------------------------------------------------------------
+    wire [NSRC-1:0] sw_tvalid;
+    wire [NSRC-1:0] sw_tready;
+    wire [63:0]     sw_tdata [0:NSRC-1];
+    wire [7:0]      sw_tkeep [0:NSRC-1];
+    wire [NSRC-1:0] sw_tlast;
+
+    integer occ     [0:NS-1];
+    integer occ_max [0:NS-1];
+
+    genvar gf;
+    generate
+        for (gf = 0; gf < NS; gf = gf + 1) begin : g_fifo
+            txc_stream_fifo u_fifo (
+                .s_axis_aresetn(aresetn),
+                .s_axis_aclk(clk),
+                .s_axis_tvalid(src_tvalid[gf]),
+                .s_axis_tready(src_tready[gf]),
+                .s_axis_tdata(src_tdata[gf]),
+                .s_axis_tkeep(src_tkeep[gf]),
+                .s_axis_tlast(src_tlast[gf]),
+                .m_axis_tvalid(sw_tvalid[gf]),
+                .m_axis_tready(sw_tready[gf]),
+                .m_axis_tdata(sw_tdata[gf]),
+                .m_axis_tkeep(sw_tkeep[gf]),
+                .m_axis_tlast(sw_tlast[gf])
+            );
+            initial begin
+                occ[gf] = 0;
+                occ_max[gf] = 0;
+            end
+            always @(posedge clk) begin
+                if (src_tvalid[gf] && src_tready[gf]) occ[gf] = occ[gf] + 1;
+                if (sw_tvalid[gf] && sw_tready[gf]) occ[gf] = occ[gf] - 1;
+                if (occ[gf] > occ_max[gf]) occ_max[gf] = occ[gf];
+            end
+        end
+    endgenerate
+
+    // Reply source straight into the fifth switch input (no FIFO in the
+    // block design either).
+    assign sw_tvalid[NS] = src_tvalid[NS];
+    assign src_tready[NS] = sw_tready[NS];
+    assign sw_tdata[NS] = src_tdata[NS];
+    assign sw_tkeep[NS] = src_tkeep[NS];
+    assign sw_tlast[NS] = src_tlast[NS];
+
+    wire [NUM_SI-1:0]    s_tvalid;
+    wire [NUM_SI-1:0]    s_tready;
+    wire [NUM_SI*64-1:0] s_tdata;
+    wire [NUM_SI*8-1:0]  s_tkeep;
+    wire [NUM_SI-1:0]    s_tlast;
+    genvar gi;
+    generate
+        for (gi = 0; gi < NUM_SI; gi = gi + 1) begin : g_sw
+            assign s_tvalid[gi] = sw_tvalid[gi];
+            assign sw_tready[gi] = s_tready[gi];
+            assign s_tdata[gi*64 +: 64] = sw_tdata[gi];
+            assign s_tkeep[gi*8 +: 8] = sw_tkeep[gi];
+            assign s_tlast[gi] = sw_tlast[gi];
+        end
+        if (NUM_SI == 4) begin : g_no_reply_input
+            assign sw_tready[NS] = 1'b0;
+        end
+    endgenerate
+
+    wire        x_tvalid, x_tready, x_tlast;
+    wire [63:0] x_tdata;
+    wire [7:0]  x_tkeep;
+
+    txc_switch u_switch (
+        .aclk(clk),
+        .aresetn(aresetn),
+        .s_axis_tvalid(s_tvalid),
+        .s_axis_tready(s_tready),
+        .s_axis_tdata(s_tdata),
+        .s_axis_tkeep(s_tkeep),
+        .s_axis_tlast(s_tlast),
+        .m_axis_tvalid(x_tvalid),
+        .m_axis_tready(x_tready),
+        .m_axis_tdata(x_tdata),
+        .m_axis_tkeep(x_tkeep),
+        .m_axis_tlast(x_tlast),
+        .s_req_suppress({NUM_SI{1'b0}}),
+        .s_decode_err()
+    );
+
+    wire        o_tvalid, o_tlast;
+    reg         mac_tready = 1'b0;
+    wire [63:0] o_tdata;
+    wire [7:0]  o_tkeep;
+
+    txc_out_fifo u_out_fifo (
+        .s_axis_aresetn(aresetn),
+        .s_axis_aclk(clk),
+        .s_axis_tvalid(x_tvalid),
+        .s_axis_tready(x_tready),
+        .s_axis_tdata(x_tdata),
+        .s_axis_tkeep(x_tkeep),
+        .s_axis_tlast(x_tlast),
+        .m_axis_tvalid(o_tvalid),
+        .m_axis_tready(mac_tready),
+        .m_axis_tdata(o_tdata),
+        .m_axis_tkeep(o_tkeep),
+        .m_axis_tlast(o_tlast)
+    );
+
+    integer out_occ = 0;
+    integer out_occ_max = 0;
+    always @(posedge clk) begin
+        if (x_tvalid && x_tready) out_occ = out_occ + 1;
+        if (o_tvalid && mac_tready) out_occ = out_occ - 1;
+        if (out_occ > out_occ_max) out_occ_max = out_occ;
+    end
+
+    // ------------------------------------------------------------------
+    // MAC model and monitor
+    // ------------------------------------------------------------------
+    integer ifg = 0;
+    integer ifg_n;
+    reg     in_frame = 1'b0;
+    integer cur_src, cur_frame, cur_beat;
+    integer frames_out  [0:NSRC-1];
+    integer next_expect [0:NSRC-1];
+    integer errors = 0;
+    integer gaps = 0;
+    integer beats_out = 0;
+    integer beats_in_window = 0;
+    integer data_beats_in_window = 0;
+    reg [31:0] signature = 32'h811C9DC5;
+    integer k;
+
+    initial begin
+        for (k = 0; k < NSRC; k = k + 1) begin
+            frames_out[k] = 0;
+            next_expect[k] = 0;
+        end
+    end
+
+    task automatic fail(input [8*96-1:0] msg);
+        begin
+            errors = errors + 1;
+            if (SELFTEST != 0)
+                $display("TX_CHAIN_SELFTEST_DETECTED %0s (cycle %0d)", msg, cycle);
+            else if (errors <= 20)
+                $display("FAIL: %0s (cycle %0d)", msg, cycle);
+        end
+    endtask
+
+    // Self-test: flip one bit of one beat as the monitor sees it.
+    wire [63:0] mon_tdata = o_tdata ^ ((SELFTEST != 0 && beats_out == 20000)
+                                       ? 64'h0000_0100_0000_0000 : 64'd0);
+
+    always @(posedge clk) begin
+        if (!aresetn) begin
+            mac_tready <= 1'b0;
+            ifg = 0;
+        end else begin
+            if (o_tvalid && mac_tready) begin
+                beats_out = beats_out + 1;
+                if (traffic) begin
+                    beats_in_window = beats_in_window + 1;
+                    if (!in_frame ? (o_tdata[55:48] < NS) : (cur_src < NS))
+                        data_beats_in_window = data_beats_in_window + 1;
+                end
+                if (!in_frame) begin
+                    cur_src = o_tdata[55:48];
+                    cur_frame = o_tdata[47:32];
+                    cur_beat = 0;
+                    if (cur_src >= NSRC || (cur_src == NS && NUM_SI != 5)) begin
+                        fail("T1 frame from an unknown source");
+                        cur_src = 0;
+                    end else if (cur_frame != (next_expect[cur_src] & 16'hFFFF)) begin
+                        fail("T1 frame out of order or missing");
+                    end
+                    next_expect[cur_src] = cur_frame + 1;
+                    in_frame = 1'b1;
+                end
+                if (mon_tdata !== beat_data(cur_src, cur_frame, cur_beat))
+                    fail("T1 data mismatch");
+                if ((cur_beat == frame_beats(cur_src) - 1) !== o_tlast)
+                    fail("T1 tlast at the wrong beat");
+                if (o_tkeep !== ((cur_beat == frame_beats(cur_src) - 1)
+                                 ? last_keep(cur_src) : 8'hFF))
+                    fail("T1 tkeep mismatch");
+                cur_beat = cur_beat + 1;
+                if (o_tlast) begin
+                    frames_out[cur_src] = frames_out[cur_src] + 1;
+                    if (cur_src < NS)
+                        signature = (signature ^ {cur_src[7:0], 8'h00, cur_frame[15:0]})
+                                    * 32'h01000193;
+                    in_frame = 1'b0;
+                end
+            end else if (in_frame && !o_tvalid) begin
+                gaps = gaps + 1;
+                if (gaps <= 5) fail("T2 tvalid gap inside a frame at the MAC");
+            end
+            // tready: low for MAC_IFG cycles after each frame, plus optional
+            // random stalls.
+            ifg_n = ifg;
+            if (ifg_n > 0) ifg_n = ifg_n - 1;
+            if (o_tvalid && mac_tready && o_tlast) ifg_n = MAC_IFG;
+            ifg = ifg_n;
+            mac_tready <= (ifg_n == 0)
+                          && !(MAC_RAND_STALL_PCT > 0
+                               && ($urandom % 100) < MAC_RAND_STALL_PCT);
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Sequence and verdict
+    // ------------------------------------------------------------------
+    integer s, total_push, total_over, drain, done;
+    integer link_pct_x10, data_pct_x10;
+    initial begin
+        $display("TX_CHAIN_CONFIG NUM_SI=%0d REPLY_MODE=%0d SEED=%0d TRAFFIC_US=%0d MAC_RAND_STALL_PCT=%0d ALIGNED=%0d",
+                 NUM_SI, REPLY_MODE, SEED, TRAFFIC_US, MAC_RAND_STALL_PCT, ALIGNED);
+        repeat (32) @(posedge clk);
+        aresetn = 1'b1;
+        repeat (64) @(posedge clk);
+        traffic = 1'b1;
+        repeat (TRAFFIC_CYCLES) @(posedge clk);
+        traffic = 1'b0;
+        // Drain: wait until every started frame has left the MAC side.
+        drain = 0;
+        done = 0;
+        while (!done && drain < 200000) begin
+            @(posedge clk);
+            drain = drain + 1;
+            done = 1;
+            for (s = 0; s < NSRC; s = s + 1)
+                if (src_tvalid[s] || frames_out[s] != frames_in[s]) done = 0;
+        end
+
+        total_push = 0;
+        total_over = 0;
+        for (s = 0; s < NSRC; s = s + 1) begin
+            total_push = total_push + push_back[s];
+            total_over = total_over + overruns[s];
+        end
+        link_pct_x10 = (beats_in_window * 1000) / TRAFFIC_CYCLES;
+        data_pct_x10 = (data_beats_in_window * 1000) / TRAFFIC_CYCLES;
+
+        $display("TX_CHAIN_RESULT frames_in=%0d,%0d,%0d,%0d,%0d frames_out=%0d,%0d,%0d,%0d,%0d",
+                 frames_in[0], frames_in[1], frames_in[2], frames_in[3], frames_in[4],
+                 frames_out[0], frames_out[1], frames_out[2], frames_out[3], frames_out[4]);
+        $display("TX_CHAIN_RESULT stream_fifo_max_beats=%0d,%0d,%0d,%0d out_fifo_max_beats=%0d (depth 8192)",
+                 occ_max[0], occ_max[1], occ_max[2], occ_max[3], out_occ_max);
+        $display("TX_CHAIN_RESULT link_use=%0d.%0d%% data_use=%0d.%0d%% (beats accepted per cycle)",
+                 link_pct_x10 / 10, link_pct_x10 % 10, data_pct_x10 / 10, data_pct_x10 % 10);
+        $display("TX_CHAIN_RESULT push_back_cycles=%0d overruns=%0d gaps=%0d reply_wait_max=%0d (limit %0d)",
+                 total_push, total_over, gaps, reply_wait_max, T6_LIMIT);
+        $display("TX_CHAIN_SIGNATURE %08h", signature);
+
+        if (!done) fail("T4 chain did not drain");
+        for (s = 0; s < NSRC; s = s + 1)
+            if (frames_out[s] != frames_in[s]) fail("T4 frames out differ from frames in");
+        if (total_push != 0) fail("T3 a stream FIFO pushed back on its source");
+        if (total_over != 0) fail("T3 a stream frame was due while the previous was sending");
+        for (s = 0; s < NS; s = s + 1)
+            if (frames_in[s] < (TRAFFIC_CYCLES / STREAM_PERIOD) - 1)
+                fail("T4 a stream sent fewer frames than its rate allows");
+        if (NUM_SI == 5 && REPLY_MODE == 2 && frames_in[NS] == 0)
+            fail("T6 saturated mode sent no replies");
+        if (reply_wait_max > T6_LIMIT) fail("T6 a reply waited too long");
+
+        if (SELFTEST != 0) begin
+            if (errors > 0) $display("TX_CHAIN_RUN_PASS");
+            else $display("FAIL: self-test fault was not detected");
+        end else if (errors == 0) begin
+            $display("TX_CHAIN_RUN_PASS");
+        end else begin
+            $display("TX_CHAIN_RUN_FAILED errors=%0d", errors);
+        end
+        $finish;
+    end
+endmodule
+
+`default_nettype wire
