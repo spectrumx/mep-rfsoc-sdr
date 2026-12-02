@@ -4,17 +4,24 @@ Triage of the `report_methodology`, `report_drc` and `report_cdc` rows that a
 clean `make build` produces (`mep-sdr.runs/impl_1/step5_reports/`). Each row
 is either accepted with a reason, or points to the item that tracks it.
 
-Baseline build: 2026-12-02, with `arp_icmp_handler_0` on the 10G interface
-and `xxv_ethernet_0` as two cores (core 1 on GT X0Y7 receives for the
-handler; the board crosses QSFP lane 0's receive pair to that channel).
-The previous baseline, 2026-11-30, had the adc_to_udp_stream timestamp fix
-and the Tier A clock-domain fixes. Timing met (WNS 1.980 ns, WHS 0.009 ns).
-The handler adds no methodology, DRC or Critical CDC rows: its crossings
-are XPM primitives timed by their own max-delay constraints, which no
-false path overrides (core 1's `rxoutclk_out[0]_1` to clk_pl_0 and to
-txoutclk, and clk_pl_0 to it, all met). XXV core 1 adds copies of core 0's
-LUTAR-1 and TIMING-24 rows. Re-check the counts after every release
-build; a new rule or a higher count needs triage before release.
+Baseline build: 2026-12-02 (second), with the ARP resolver in
+`arp_icmp_handler_0` and the streams taking their addresses from its ports
+(the stream address registers are gone). Timing met (WNS 1.713 ns, WHS
+0.010 ns). Against the first 2026-12-02 baseline (handler without the
+resolver, two-core XXV; WNS 1.980 ns): TIMING-24 40 -> 48 and CDC-13
+192 -> 128; every other count unchanged. The 8 new TIMING-24 rows are
+between clk_pl_0 and the TX clock (`txoutclk_out[0]`: 9 rows TX to
+clk_pl_0, 1 row clk_pl_0 to TX), matching the 8 new XPM crossings on that
+clock pair: the handler's address transfer to TX and status transfer to
+AXI (`xpm_cdc_handshake`), its request and resolve counters, and each
+stream's `DROPPED_NO_DST` counter (`xpm_cdc_gray`). The handler and the
+address ports add no Critical CDC rows. The 64 fewer CDC-13 rows are the
+stream header fields that were read from the AXI clock; the address ports
+are on the TX clock. Earlier baselines: 2026-12-02 (first) added the
+handler and XXV core 1 (copies of core 0's LUTAR-1 and TIMING-24 rows);
+2026-11-30 had the adc_to_udp_stream timestamp fix and the Tier A
+clock-domain fixes. Re-check the counts after every release build; a new
+rule or a higher count needs triage before release.
 
 ## Accepted
 
@@ -34,10 +41,10 @@ build; a new rule or a higher count needs triage before release.
 | PLCK-58 | 1 | H2 | AJ13 legacy BUFG; kept until Step 9.3 of the PPS rollout. |
 | CLKC-56 | 1 | H4 | Clock wizard fed by the PS PL clock BUFG without a LOC. |
 | TIMING-4, TIMING-27 | 1, 1 | H4 | Clock wizard input defined as a primary clock. |
-| TIMING-24 | 40 | H3b | XPM `set_max_delay -datapath_only` constraints (FIFOs and the handshakes) overridden by the `-setup` false paths in `constraints.xdc`. |
+| TIMING-24 | 48 | H3b | XPM `set_max_delay -datapath_only` constraints (FIFOs, handshakes and Gray-code counters) overridden by the `-setup` false paths in `constraints.xdc`. 40 before the ARP resolver; the 8 added are clk_pl_0 to and from the TX clock (see above). |
 | TIMING-9 | 1 | F6 | Remaining adc_to_udp_stream crossings; see below. |
-| CDC-1, CDC-13 | 1172, 192 | F6 | Almost all in adc_to_udp_stream; see below. |
-| `UNDEFINED` MTBF | 475 rows | H8 | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers. About 96 rows are `arp_icmp_handler_0` (configuration handshake and counter Gray-code crossings), the rest of the increase is XXV core 1. Worst finite MTBF 4.59e+80 years (`adc_to_udp_stream_D/capture_enable_sync`, 8.25 ns settling). Previous baseline: 424 rows, 1.56e+87 years. |
+| CDC-1, CDC-13 | 1172, 128 | F6 | Almost all in adc_to_udp_stream; see below. CDC-13 was 192 before the header address fields moved to the TX clock. |
+| `UNDEFINED` MTBF | 472 rows | H8 | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers: 98 rows `arp_icmp_handler_0`, 34-39 per stream, 58 XXV, 160 RFDC. Worst finite MTBF 1.8e+78 years (`adc_to_udp_stream_D/user_reset_m00_sync`, 8.06 ns settling). Previous baselines: 475 rows, 4.59e+80 years; 424 rows, 1.56e+87 years. |
 
 Cleared by the 2026-11-30 fixes: TIMING-17 (512, H1), TIMING-28 (4, H3a),
 TIMING-10 (1) and CDC-2 (4) (`ASYNC_REG`), and the adc_to_udp_stream CDC-10
@@ -62,8 +69,9 @@ and nearly all remaining endpoints trace to two root causes:
   hundred endpoints per instance. The exact switch cycle sets how many beats
   each fill gets, so this needs a redesign rather than an added
   synchronizer.
-- The M00 packet builder reads AXI-written header fields (`ip_header`,
-  `eth_dst_mac`, `udp_header`) directly from the S00 domain.
+- The M00 packet builder reads the AXI-written UDP ports (`udp_header`)
+  directly from the S00 domain. (The addresses no longer do: they come
+  from `arp_icmp_handler_0` on the TX clock.)
 
 Also open (small timing shifts, need a hardware PPS-alignment check):
 `pps_detect_sync` is clocked by `m00_axis_aclk` but consumed in S00, and the

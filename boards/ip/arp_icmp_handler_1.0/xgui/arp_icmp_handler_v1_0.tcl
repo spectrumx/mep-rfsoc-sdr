@@ -6,6 +6,9 @@ proc init_gui {IPINST} {
     ADDR_W
     C_S00_AXI_DATA_WIDTH
     C_S00_AXI_ADDR_WIDTH
+    MAC_ADDR
+    DEFAULT_IP
+    DEFAULT_DST_IP
   } {
     ipgui::add_param $IPINST -name $parameter -parent $page0
   }
@@ -15,6 +18,9 @@ foreach parameter {
   ADDR_W
   C_S00_AXI_DATA_WIDTH
   C_S00_AXI_ADDR_WIDTH
+  MAC_ADDR
+  DEFAULT_IP
+  DEFAULT_DST_IP
 } {
   proc update_PARAM_VALUE.${parameter} [list PARAM_VALUE.${parameter}] {}
   proc validate_PARAM_VALUE.${parameter} [list PARAM_VALUE.${parameter}] {

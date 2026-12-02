@@ -19,6 +19,10 @@
 // 1514-byte frames, worse than any host can cause), 1 the real handler
 // (arp_icmp_handler, compiled in with WITH_HANDLER) answering a flood of
 // PING_LEN-byte echo request frames that start every PING_PERIOD RX clocks.
+// The handler also sends its own ARP requests (60 bytes; the testbench never
+// answers them, so they repeat every ARP_RETRY_MS of ARP_TICK clocks); they
+// are recognized at the MAC by their broadcast destination and counted
+// against the handler's request counter.
 `timescale 1ns / 1ps
 `default_nettype none
 
@@ -33,6 +37,8 @@ module tx_chain_tb #(
     parameter integer PING_PERIOD = 1600,     // REPLY_MODE 1: RX clocks per ping
     parameter integer PING_LEN = 1514,        // REPLY_MODE 1: request frame
                                               //   bytes, even, 64..2048
+    parameter integer ARP_TICK = 156250,      // REPLY_MODE 1: handler clocks per
+    parameter integer ARP_RETRY_MS = 1000,    //   "ms" and its request period
     parameter integer SELFTEST = 0            // 1: corrupt one MAC-side byte;
                                               //    the run passes only if T1
                                               //    catches it
@@ -248,6 +254,9 @@ module tx_chain_tb #(
 
     integer pings_sent = 0;
     integer handler_replies = 0;
+    integer handler_requests = 0;
+    integer requests_out = 0;          // handler ARP requests seen at the MAC
+    reg     cur_req = 1'b0;            // the handler frame now at the MAC is a request
     integer handler_drops = 0;
 `ifdef WITH_HANDLER
     // RX clock 100 ppm fast; a flood of PING_LEN-byte echo requests for the
@@ -277,7 +286,7 @@ module tx_chain_tb #(
         end
     endfunction
     initial begin
-        rq_put16(0, 16'h001A); rq_put16(2, 16'h2B3C); rq_put16(4, 16'h4D5E);
+        rq_put16(0, 16'h024D); rq_put16(2, 16'h4550); rq_put16(4, 16'h0001);
         rq_put16(6, 16'h0C42); rq_put16(8, 16'hA1B2); rq_put16(10, 16'hC3D4);
         rq_put16(12, 16'h0800);
         rq_put16(14, 16'h4500); rq_put16(16, PING_LEN - 14); rq_put16(18, 16'h1234);
@@ -323,12 +332,14 @@ module tx_chain_tb #(
         end
     end
 
-    arp_icmp_handler u_handler (
+    arp_icmp_handler #(
+        .TICK_CYCLES(ARP_TICK), .RETRY_MS(ARP_RETRY_MS)
+    ) u_handler (
         .s00_axi_aclk(clk), .s00_axi_aresetn(aresetn),
-        .s00_axi_awaddr(5'd0), .s00_axi_awprot(3'd0), .s00_axi_awvalid(1'b0),
+        .s00_axi_awaddr(6'd0), .s00_axi_awprot(3'd0), .s00_axi_awvalid(1'b0),
         .s00_axi_awready(), .s00_axi_wdata(32'd0), .s00_axi_wstrb(4'd0),
         .s00_axi_wvalid(1'b0), .s00_axi_wready(), .s00_axi_bresp(),
-        .s00_axi_bvalid(), .s00_axi_bready(1'b0), .s00_axi_araddr(5'd0),
+        .s00_axi_bvalid(), .s00_axi_bready(1'b0), .s00_axi_araddr(6'd0),
         .s00_axi_arprot(3'd0), .s00_axi_arvalid(1'b0), .s00_axi_arready(),
         .s00_axi_rdata(), .s00_axi_rresp(), .s00_axi_rvalid(), .s00_axi_rready(1'b0),
         .rx_aclk(rx_clk), .rx_reset(!aresetn),
@@ -336,11 +347,13 @@ module tx_chain_tb #(
         .s_axis_rx_tkeep(rq_tkeep), .s_axis_rx_tlast(rq_tlast), .s_axis_rx_tuser(1'b0),
         .tx_aclk(clk), .tx_aresetn(aresetn),
         .m_axis_tx_tvalid(h_tvalid), .m_axis_tx_tready(HANDLER ? sw_tready[NS] : 1'b0),
-        .m_axis_tx_tdata(h_tdata), .m_axis_tx_tkeep(h_tkeep), .m_axis_tx_tlast(h_tlast)
+        .m_axis_tx_tdata(h_tdata), .m_axis_tx_tkeep(h_tkeep), .m_axis_tx_tlast(h_tlast),
+        .src_mac(), .src_ip(), .dst_ip(), .dst_mac(), .dst_valid()
     );
     always @(*) begin
         handler_replies = u_handler.u_rx.cnt_icmp;
         handler_drops = u_handler.u_rx.cnt_drop;
+        handler_requests = u_handler.u_arp.cnt_req;
     end
 `else
     assign h_tvalid = 1'b0;
@@ -464,12 +477,14 @@ module tx_chain_tb #(
                 beats_out = beats_out + 1;
                 if (traffic) begin
                     beats_in_window = beats_in_window + 1;
-                    if (!in_frame ? (o_tdata[63:56] != 8'h1A && o_tdata[55:48] < NS) : (cur_src < NS))
+                    if (!in_frame ? (o_tdata[63:56] != 8'h4D && o_tdata[55:48] < NS) : (cur_src < NS))
                         data_beats_in_window = data_beats_in_window + 1;
                 end
-                if (!in_frame && HANDLER && o_tdata[63:56] == 8'h1A) begin
-                    // reply from the handler (source MAC byte 1 in lane 7);
+                if (!in_frame && HANDLER && o_tdata[63:56] == 8'h4D) begin
+                    // frame from the handler (source MAC byte 1 in lane 7):
+                    // a reply, or an ARP request (broadcast destination);
                     // its bytes are checked by the handler's own testbench
+                    cur_req = (o_tdata[47:0] == 48'hFFFF_FFFF_FFFF);
                     cur_src = NS;
                     cur_frame = 0;
                     cur_beat = 0;
@@ -489,13 +504,14 @@ module tx_chain_tb #(
                 end
                 if (!(HANDLER && cur_src == NS) && mon_tdata !== beat_data(cur_src, cur_frame, cur_beat))
                     fail("T1 data mismatch");
-                if ((cur_beat == frame_beats(cur_src) - 1) !== o_tlast)
+                if ((cur_beat == ((cur_src == NS && cur_req) ? 8 : frame_beats(cur_src)) - 1) !== o_tlast)
                     fail("T1 tlast at the wrong beat");
-                if (o_tkeep !== ((cur_beat == frame_beats(cur_src) - 1)
-                                 ? last_keep(cur_src) : 8'hFF))
+                if (o_tkeep !== ((cur_beat == ((cur_src == NS && cur_req) ? 8 : frame_beats(cur_src)) - 1)
+                                 ? ((cur_src == NS && cur_req) ? 8'h0F : last_keep(cur_src)) : 8'hFF))
                     fail("T1 tkeep mismatch");
                 cur_beat = cur_beat + 1;
                 if (o_tlast) begin
+                    if (cur_src == NS && cur_req) requests_out = requests_out + 1;
                     frames_out[cur_src] = frames_out[cur_src] + 1;
                     if (cur_src < NS)
                         signature = (signature ^ {cur_src[7:0], 8'h00, cur_frame[15:0]})
@@ -541,7 +557,7 @@ module tx_chain_tb #(
             done = 1;
             for (s = 0; s < NSRC; s = s + 1)
                 if (src_tvalid[s] || (!(HANDLER && s == NS) && frames_out[s] != frames_in[s])) done = 0;
-            if (HANDLER && (sw_tvalid[NS] || frames_out[NS] != handler_replies)) done = 0;
+            if (HANDLER && (sw_tvalid[NS] || frames_out[NS] != handler_replies + handler_requests)) done = 0;
         end
 
         total_push = 0;
@@ -569,9 +585,12 @@ module tx_chain_tb #(
             if (!(HANDLER && s == NS) && frames_out[s] != frames_in[s])
                 fail("T4 frames out differ from frames in");
         if (HANDLER) begin
-            $display("TX_CHAIN_RESULT handler pings_sent=%0d replies=%0d dropped_busy=%0d replies_at_mac=%0d",
-                     pings_sent, handler_replies, handler_drops, frames_out[NS]);
-            if (frames_out[NS] != handler_replies) fail("T4 handler replies at the MAC differ from its counter");
+            $display("TX_CHAIN_RESULT handler pings_sent=%0d replies=%0d dropped_busy=%0d replies_at_mac=%0d arp_requests=%0d requests_at_mac=%0d",
+                     pings_sent, handler_replies, handler_drops, frames_out[NS] - requests_out,
+                     handler_requests, requests_out);
+            if (frames_out[NS] - requests_out != handler_replies) fail("T4 handler replies at the MAC differ from its counter");
+            if (requests_out != handler_requests) fail("T4 handler ARP requests at the MAC differ from its counter");
+            if (requests_out == 0) fail("T4 the handler sent no ARP request");
             if (handler_replies == 0) fail("T6 the handler sent no replies");
         end
         // The saturated source is a bound no host reaches: the real handler

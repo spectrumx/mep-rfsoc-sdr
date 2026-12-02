@@ -296,6 +296,52 @@ foreach {pin ref} {arp_icmp_handler_0/rx_aclk     xxv_ethernet_0/rx_clk_out_1
     set n [pin_net $pin]
     record_check [expr {$n ne "" && $n eq [pin_net $ref]}] "$pin is on the same net as $ref"
 }
+# Stream addresses: defined once in the handler and wired to all four
+# streams, on the clock their header logic runs on.
+foreach port {src_mac src_ip dst_ip dst_mac dst_valid} {
+    set want [list arp_icmp_handler_0/$port]
+    foreach st {A B C D} { lappend want adc_to_udp_stream_$st/$port }
+    record_check [lists_equal [pin_paths_on_net [pin_net arp_icmp_handler_0/$port]] $want] \
+                 "arp_icmp_handler_0/$port drives exactly the four streams' $port"
+}
+foreach st {A B C D} {
+    set n [pin_net adc_to_udp_stream_$st/m00_axis_aclk]
+    record_check [expr {$n ne "" && $n eq [pin_net arp_icmp_handler_0/tx_aclk]}] \
+                 "adc_to_udp_stream_$st/m00_axis_aclk is on the handler's tx_aclk net"
+}
+# Build-time addresses: the handler's parameters are valid, and match any
+# ETH_MAC / ETH_IP / ETH_DST_IP given now (the project fixes them when it is
+# created, so a value given only to validate would be silently ignored).
+proc norm_hex {v} {
+    set v [string tolower [string map {0x "" 0X ""} $v]]
+    set v [string trimleft $v 0]
+    return [expr {$v eq "" ? "0" : $v}]
+}
+set eth_script [file join [file dirname [file normalize [info script]]] eth_addr.tcl]
+set eth_err ""
+set eth_ok [expr {![catch {source $eth_script} eth_err]}]
+record_check $eth_ok "eth_addr.tcl accepts the build-time addresses ($eth_err)"
+set aih [get_bd_cells -quiet arp_icmp_handler_0]
+set proj_vals [dict create \
+    MEP_ETH_MAC    [get_property CONFIG.MAC_ADDR $aih] \
+    MEP_ETH_IP     [get_property CONFIG.DEFAULT_IP $aih] \
+    MEP_ETH_DST_IP [get_property CONFIG.DEFAULT_DST_IP $aih]]
+puts "  INFO: project addresses MAC_ADDR=[dict get $proj_vals MEP_ETH_MAC]\
+      DEFAULT_IP=[dict get $proj_vals MEP_ETH_IP] DEFAULT_DST_IP=[dict get $proj_vals MEP_ETH_DST_IP]"
+set mac12 [string range "000000000000[norm_hex [dict get $proj_vals MEP_ETH_MAC]]" end-11 end]
+set first_byte [scan [string range $mac12 0 1] %x]
+record_check [expr {($first_byte & 1) == 0 && [norm_hex [dict get $proj_vals MEP_ETH_MAC]] ne "0"}] \
+             "MAC_ADDR is a unicast, non-zero address"
+if {$eth_ok} {
+    foreach {var key} {MEP_ETH_MAC mac_hex MEP_ETH_IP ip_hex MEP_ETH_DST_IP dst_ip_hex} {
+        if {[eth_addr::overridden $var]} {
+            set given [norm_hex [dict get $eth_addr_values $key]]
+            set have [norm_hex [dict get $proj_vals $var]]
+            record_check [expr {$given eq $have}] \
+                "[string range $var 4 end] given now matches the project (run make project [string range $var 4 end]=... to change it)"
+        }
+    }
+}
 # Address map: the handler at 0xA0060000/64 KiB and XXV core 1 at
 # 0xA00D0000/64 KiB, every other segment where it was before this change.
 # Entries name a cell or a cell's slave interface.

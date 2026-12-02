@@ -117,17 +117,23 @@
         <spirit:name>reg0</spirit:name>
         <spirit:displayName>ARP/ICMP Handler Registers</spirit:displayName>
         <spirit:baseAddress spirit:format="bitString" spirit:resolve="user" spirit:bitStringLength="32">0</spirit:baseAddress>
-        <spirit:range spirit:format="long" spirit:minimum="32" spirit:rangeType="long">32</spirit:range>
+        <spirit:range spirit:format="long" spirit:minimum="64" spirit:rangeType="long">64</spirit:range>
         <spirit:width spirit:format="long">32</spirit:width>
         <spirit:usage>register</spirit:usage>
         <spirit:access>read-write</spirit:access>
         <spirit:register><spirit:name>CTRL</spirit:name><spirit:addressOffset>0</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
-        <spirit:register><spirit:name>MAC_LSB</spirit:name><spirit:addressOffset>4</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
-        <spirit:register><spirit:name>MAC_MSB</spirit:name><spirit:addressOffset>8</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+        <spirit:register><spirit:name>MAC_LSB</spirit:name><spirit:addressOffset>4</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>MAC_MSB</spirit:name><spirit:addressOffset>8</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
         <spirit:register><spirit:name>IP_ADDR</spirit:name><spirit:addressOffset>12</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
         <spirit:register><spirit:name>ARP_REPLIES</spirit:name><spirit:addressOffset>16</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
         <spirit:register><spirit:name>ICMP_REPLIES</spirit:name><spirit:addressOffset>20</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
         <spirit:register><spirit:name>DROPPED</spirit:name><spirit:addressOffset>24</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>DST_IP</spirit:name><spirit:addressOffset>28</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+        <spirit:register><spirit:name>DST_MAC_LSB</spirit:name><spirit:addressOffset>32</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>DST_MAC_MSB</spirit:name><spirit:addressOffset>36</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>ARP_STATUS</spirit:name><spirit:addressOffset>40</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>ARP_REQUESTS</spirit:name><spirit:addressOffset>44</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>ARP_RESOLVES</spirit:name><spirit:addressOffset>48</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
       </spirit:addressBlock>
     </spirit:memoryMap>
   </spirit:memoryMaps>
@@ -140,7 +146,7 @@
     <spirit:ports>
       <spirit:port><spirit:name>s00_axi_aclk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_aresetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
-      <spirit:port><spirit:name>s00_axi_awaddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>4</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_awaddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>5</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_awprot</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>2</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_awvalid</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_awready</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
@@ -151,7 +157,7 @@
       <spirit:port><spirit:name>s00_axi_bresp</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>1</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_bvalid</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_bready</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
-      <spirit:port><spirit:name>s00_axi_araddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>4</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>s00_axi_araddr</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>5</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_arprot</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:vector><spirit:left>2</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_arvalid</spirit:name><spirit:wire><spirit:direction>in</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>s00_axi_arready</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
@@ -173,11 +179,19 @@
       <spirit:port><spirit:name>m_axis_tx_tdata</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>63</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>m_axis_tx_tkeep</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>7</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
       <spirit:port><spirit:name>m_axis_tx_tlast</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>src_mac</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>47</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>src_ip</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>31</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>dst_ip</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>31</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>dst_mac</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:vector><spirit:left>47</spirit:left><spirit:right>0</spirit:right></spirit:vector><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>dst_valid</spirit:name><spirit:wire><spirit:direction>out</spirit:direction><spirit:wireTypeDefs><spirit:wireTypeDef><spirit:typeName>wire</spirit:typeName><spirit:viewNameRef>xilinx_verilogsynthesis</spirit:viewNameRef><spirit:viewNameRef>xilinx_verilogbehavioralsimulation</spirit:viewNameRef></spirit:wireTypeDef></spirit:wireTypeDefs></spirit:wire></spirit:port>
     </spirit:ports>
     <spirit:modelParameters>
       <spirit:modelParameter spirit:dataType="integer"><spirit:name>ADDR_W</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.ADDR_W">8</spirit:value></spirit:modelParameter>
       <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_DATA_WIDTH">32</spirit:value></spirit:modelParameter>
-      <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_ADDR_WIDTH">5</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_ADDR_WIDTH">6</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="std_logic_vector"><spirit:name>MAC_ADDR</spirit:name><spirit:value spirit:format="bitString" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.MAC_ADDR" spirit:bitStringLength="48">0x024D45500001</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="std_logic_vector"><spirit:name>DEFAULT_IP</spirit:name><spirit:value spirit:format="bitString" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.DEFAULT_IP" spirit:bitStringLength="32">0xC0A80463</spirit:value></spirit:modelParameter>
+      <spirit:modelParameter spirit:dataType="std_logic_vector"><spirit:name>DEFAULT_DST_IP</spirit:name><spirit:value spirit:format="bitString" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.DEFAULT_DST_IP" spirit:bitStringLength="32">0xC0A80401</spirit:value></spirit:modelParameter>
     </spirit:modelParameters>
   </spirit:model>
   <spirit:fileSets>
@@ -186,6 +200,8 @@
       <spirit:file><spirit:name>hdl/inet_csum.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_rx.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_tx.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/arp_icmp_handler_arp.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/arp_icmp_handler_txmux.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_regs.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
     </spirit:fileSet>
@@ -194,6 +210,8 @@
       <spirit:file><spirit:name>hdl/inet_csum.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_rx.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_tx.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/arp_icmp_handler_arp.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/arp_icmp_handler_txmux.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler_regs.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/arp_icmp_handler.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
     </spirit:fileSet>
@@ -202,12 +220,15 @@
       <spirit:file><spirit:name>xgui/arp_icmp_handler_v1_0.tcl</spirit:name><spirit:fileType>tclSource</spirit:fileType><spirit:userFileType>XGUI_VERSION_2</spirit:userFileType></spirit:file>
     </spirit:fileSet>
   </spirit:fileSets>
-  <spirit:description>Answers ARP requests and ICMP echo requests for one IPv4 address on a 10G MAC stream</spirit:description>
+  <spirit:description>Addresses of a 10G interface: answers ARP and ICMP echo requests for its IPv4 address and resolves the destination MAC by ARP for the UDP streams</spirit:description>
   <spirit:parameters>
     <spirit:parameter><spirit:name>Component_Name</spirit:name><spirit:value spirit:resolve="user" spirit:id="PARAM_VALUE.Component_Name" spirit:order="1">arp_icmp_handler_v1_0</spirit:value></spirit:parameter>
     <spirit:parameter><spirit:name>ADDR_W</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.ADDR_W" spirit:order="2" spirit:minimum="8" spirit:maximum="8" spirit:rangeType="long">8</spirit:value></spirit:parameter>
     <spirit:parameter><spirit:name>C_S00_AXI_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S00_AXI_DATA_WIDTH" spirit:order="3" spirit:minimum="32" spirit:maximum="32" spirit:rangeType="long">32</spirit:value></spirit:parameter>
-    <spirit:parameter><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S00_AXI_ADDR_WIDTH" spirit:order="4" spirit:minimum="5" spirit:maximum="5" spirit:rangeType="long">5</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>C_S00_AXI_ADDR_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="user" spirit:id="PARAM_VALUE.C_S00_AXI_ADDR_WIDTH" spirit:order="4" spirit:minimum="6" spirit:maximum="6" spirit:rangeType="long">6</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>MAC_ADDR</spirit:name><spirit:displayName>Interface MAC (fixed)</spirit:displayName><spirit:value spirit:format="bitString" spirit:resolve="user" spirit:id="PARAM_VALUE.MAC_ADDR" spirit:order="5" spirit:bitStringLength="48">0x024D45500001</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>DEFAULT_IP</spirit:name><spirit:displayName>Interface IPv4 reset value</spirit:displayName><spirit:value spirit:format="bitString" spirit:resolve="user" spirit:id="PARAM_VALUE.DEFAULT_IP" spirit:order="6" spirit:bitStringLength="32">0xC0A80463</spirit:value></spirit:parameter>
+    <spirit:parameter><spirit:name>DEFAULT_DST_IP</spirit:name><spirit:displayName>Destination IPv4 reset value</spirit:displayName><spirit:value spirit:format="bitString" spirit:resolve="user" spirit:id="PARAM_VALUE.DEFAULT_DST_IP" spirit:order="7" spirit:bitStringLength="32">0xC0A80401</spirit:value></spirit:parameter>
   </spirit:parameters>
   <spirit:vendorExtensions>
     <xilinx:coreExtensions>
@@ -216,7 +237,7 @@
       </xilinx:supportedFamilies>
       <xilinx:taxonomies><xilinx:taxonomy>AXI_Peripheral</xilinx:taxonomy></xilinx:taxonomies>
       <xilinx:displayName>ARP/ICMP Echo Handler</xilinx:displayName>
-      <xilinx:coreRevision>1</xilinx:coreRevision>
+      <xilinx:coreRevision>2</xilinx:coreRevision>
     </xilinx:coreExtensions>
   </spirit:vendorExtensions>
 </spirit:component>

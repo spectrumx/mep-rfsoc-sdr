@@ -1,24 +1,36 @@
 `timescale 1 ns / 1 ps
 `default_nettype none
 
-// arp_icmp_handler: answers ARP requests for its IPv4 address and ICMP echo
-// requests (ping) on the 10G interface. Written from the specifications
-// (RFC 826, 791, 792, 1071, 1624; IEEE 802.3; AMD PG210).
+// arp_icmp_handler: the addresses of the 10G interface. Answers ARP
+// requests for its IPv4 address and ICMP echo requests (ping), resolves the
+// destination's MAC by ARP, and drives the interface and destination
+// addresses to the UDP streams. Written from the specifications (RFC 826,
+// 791, 792, 1071, 1624; IEEE 802.3; AMD PG210).
 //
 // Top level: wiring only. Every clock-domain crossing is an XPM primitive
 // instantiated here or in arp_icmp_handler_regs:
 //   rx_aclk  (MAC RX clock): arp_icmp_handler_rx, RAM write port
-//   tx_aclk  (MAC TX clock): arp_icmp_handler_tx, RAM read port
+//   tx_aclk  (MAC TX clock): arp_icmp_handler_tx, arp_icmp_handler_arp,
+//                            arp_icmp_handler_txmux, RAM read port
 //   s00_axi_aclk:            arp_icmp_handler_regs
 //
 // s_axis_rx: the MAC's RX stream (no tready; tuser = bad frame at tlast).
-// m_axis_tx: replies, one frame at a time, to a switch input.
+// m_axis_tx: replies and ARP requests, one frame at a time, to a switch
+//            input.
+// src_mac .. dst_valid: the addresses for the UDP streams, on tx_aclk (the
+//            streams' header logic must run on the same clock). src_mac is
+//            the constant MAC_ADDR.
 module arp_icmp_handler #(
     parameter integer ADDR_W = 8,                  // reply RAM 2**ADDR_W x 64
     parameter integer C_S00_AXI_DATA_WIDTH = 32,
-    parameter integer C_S00_AXI_ADDR_WIDTH = 5,
-    parameter [47:0]  DEFAULT_MAC = 48'h001A_2B3C_4D5E,
-    parameter [31:0]  DEFAULT_IP = 32'hC0A8_0463
+    parameter integer C_S00_AXI_ADDR_WIDTH = 6,
+    parameter [47:0]  MAC_ADDR = 48'h024D_4550_0001,
+    parameter [31:0]  DEFAULT_IP = 32'hC0A8_0463,
+    parameter [31:0]  DEFAULT_DST_IP = 32'hC0A8_0401,
+    parameter integer TICK_CYCLES = 156250,        // tx_aclk cycles per ms
+    parameter integer RETRY_MS = 1000,
+    parameter integer REFRESH_MS = 60000,
+    parameter integer STALE_MISSES = 3
 ) (
     input  wire                            s00_axi_aclk,
     input  wire                            s00_axi_aresetn,
@@ -56,7 +68,13 @@ module arp_icmp_handler #(
     input  wire                            m_axis_tx_tready,
     output wire [63:0]                     m_axis_tx_tdata,
     output wire [7:0]                      m_axis_tx_tkeep,
-    output wire                            m_axis_tx_tlast
+    output wire                            m_axis_tx_tlast,
+
+    output wire [47:0]                     src_mac,
+    output wire [31:0]                     src_ip,
+    output wire [31:0]                     dst_ip,
+    output wire [47:0]                     dst_mac,
+    output wire                            dst_valid
 );
     localparam integer HS_W = ADDR_W + 186;
 
@@ -80,14 +98,17 @@ module arp_icmp_handler #(
     // Registers
     // ------------------------------------------------------------------
     wire        cfg_arp_en, cfg_icmp_en;
-    wire [47:0] cfg_mac;
     wire [31:0] cfg_ip;
     wire [31:0] cnt_arp, cnt_icmp, cnt_drop;
+    wire        tx_cfg_valid;
+    wire [31:0] tx_cfg_ip, tx_cfg_dst_ip;
+    wire [31:0] arp_status, cnt_req, cnt_res;
 
     arp_icmp_handler_regs #(
         .C_S00_AXI_ADDR_WIDTH(C_S00_AXI_ADDR_WIDTH),
-        .DEFAULT_MAC(DEFAULT_MAC),
-        .DEFAULT_IP(DEFAULT_IP)
+        .MAC_ADDR(MAC_ADDR),
+        .DEFAULT_IP(DEFAULT_IP),
+        .DEFAULT_DST_IP(DEFAULT_DST_IP)
     ) u_regs (
         .s00_axi_aclk(s00_axi_aclk),
         .s00_axi_aresetn(s00_axi_aresetn),
@@ -112,11 +133,19 @@ module arp_icmp_handler #(
         .rx_rst(rx_rst),
         .cfg_arp_en(cfg_arp_en),
         .cfg_icmp_en(cfg_icmp_en),
-        .cfg_mac(cfg_mac),
         .cfg_ip(cfg_ip),
         .cnt_arp(cnt_arp),
         .cnt_icmp(cnt_icmp),
-        .cnt_drop(cnt_drop)
+        .cnt_drop(cnt_drop),
+        .tx_clk(tx_aclk),
+        .tx_rst(tx_rst),
+        .tx_cfg_valid(tx_cfg_valid),
+        .tx_cfg_ip(tx_cfg_ip),
+        .tx_cfg_dst_ip(tx_cfg_dst_ip),
+        .st_dst_mac(dst_mac),
+        .st_status(arp_status),
+        .cnt_req(cnt_req),
+        .cnt_res(cnt_res)
     );
 
     // ------------------------------------------------------------------
@@ -127,16 +156,18 @@ module arp_icmp_handler #(
     wire [63:0]       ram_din;
     wire              hs_send, hs_rcv;
     wire [HS_W-1:0]   hs_src;
+    wire              lrn_send, lrn_rcv;
+    wire [111:0]      lrn_src;
 
     arp_icmp_handler_rx #(
         .ADDR_W(ADDR_W),
-        .HS_W(HS_W)
+        .HS_W(HS_W),
+        .MAC_ADDR(MAC_ADDR)
     ) u_rx (
         .clk(rx_aclk),
         .rst(rx_rst),
         .cfg_arp_en(cfg_arp_en),
         .cfg_icmp_en(cfg_icmp_en),
-        .cfg_mac(cfg_mac),
         .cfg_ip(cfg_ip),
         .s_tvalid(s_axis_rx_tvalid),
         .s_tdata(s_axis_rx_tdata),
@@ -149,6 +180,9 @@ module arp_icmp_handler #(
         .hs_send(hs_send),
         .hs_rcv(hs_rcv),
         .hs_data(hs_src),
+        .lrn_send(lrn_send),
+        .lrn_rcv(lrn_rcv),
+        .lrn_data(lrn_src),
         .cnt_arp(cnt_arp),
         .cnt_icmp(cnt_icmp),
         .cnt_drop(cnt_drop)
@@ -215,9 +249,38 @@ module arp_icmp_handler #(
         .dest_out(hs_dest)
     );
 
+    // ARP replies for the resolver (RX to TX).
+    wire         lrn_valid;
+    wire [111:0] lrn_dest;
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(112)
+    ) u_learn_cdc (
+        .src_clk(rx_aclk),
+        .src_in(lrn_src),
+        .src_send(lrn_send),
+        .src_rcv(lrn_rcv),
+        .dest_clk(tx_aclk),
+        .dest_req(lrn_valid),
+        .dest_ack(1'b0),
+        .dest_out(lrn_dest)
+    );
+
     // ------------------------------------------------------------------
-    // TX side
+    // TX side: replies, the resolver and its requests, and the output mux
     // ------------------------------------------------------------------
+    wire        rep_tvalid, rep_tready, rep_tlast;
+    wire [63:0] rep_tdata;
+    wire [7:0]  rep_tkeep;
+    wire        req_tvalid, req_tready, req_tlast;
+    wire [63:0] req_tdata;
+    wire [7:0]  req_tkeep;
+
     arp_icmp_handler_tx #(
         .ADDR_W(ADDR_W),
         .HS_W(HS_W)
@@ -230,6 +293,57 @@ module arp_icmp_handler #(
         .ram_en(ram_re),
         .ram_addr(ram_raddr),
         .ram_dout(ram_dout),
+        .m_tvalid(rep_tvalid),
+        .m_tready(rep_tready),
+        .m_tdata(rep_tdata),
+        .m_tkeep(rep_tkeep),
+        .m_tlast(rep_tlast)
+    );
+
+    arp_icmp_handler_arp #(
+        .MAC_ADDR(MAC_ADDR),
+        .DEFAULT_IP(DEFAULT_IP),
+        .DEFAULT_DST_IP(DEFAULT_DST_IP),
+        .TICK_CYCLES(TICK_CYCLES),
+        .RETRY_MS(RETRY_MS),
+        .REFRESH_MS(REFRESH_MS),
+        .STALE_MISSES(STALE_MISSES)
+    ) u_arp (
+        .clk(tx_aclk),
+        .rst(tx_rst),
+        .cfg_valid(tx_cfg_valid),
+        .cfg_ip(tx_cfg_ip),
+        .cfg_dst_ip(tx_cfg_dst_ip),
+        .lrn_valid(lrn_valid),
+        .lrn_data(lrn_dest),
+        .src_ip(src_ip),
+        .dst_ip(dst_ip),
+        .dst_mac(dst_mac),
+        .dst_valid(dst_valid),
+        .status(arp_status),
+        .cnt_req(cnt_req),
+        .cnt_res(cnt_res),
+        .m_tvalid(req_tvalid),
+        .m_tready(req_tready),
+        .m_tdata(req_tdata),
+        .m_tkeep(req_tkeep),
+        .m_tlast(req_tlast)
+    );
+    assign src_mac = MAC_ADDR;
+
+    arp_icmp_handler_txmux u_txmux (
+        .clk(tx_aclk),
+        .rst(tx_rst),
+        .a_tvalid(rep_tvalid),
+        .a_tready(rep_tready),
+        .a_tdata(rep_tdata),
+        .a_tkeep(rep_tkeep),
+        .a_tlast(rep_tlast),
+        .b_tvalid(req_tvalid),
+        .b_tready(req_tready),
+        .b_tdata(req_tdata),
+        .b_tkeep(req_tkeep),
+        .b_tlast(req_tlast),
         .m_tvalid(m_axis_tx_tvalid),
         .m_tready(m_axis_tx_tready),
         .m_tdata(m_axis_tx_tdata),

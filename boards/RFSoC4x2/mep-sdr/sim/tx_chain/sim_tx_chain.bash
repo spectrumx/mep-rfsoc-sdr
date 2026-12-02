@@ -56,6 +56,7 @@ else
     "handler_flood:NUM_SI=5,REPLY_MODE=1,SEED=7,PING_PERIOD=1600"
     "handler_flood_fast:NUM_SI=5,REPLY_MODE=1,SEED=8,PING_PERIOD=200,ALIGNED=1,MAC_RAND_STALL_PCT=5"
     "handler_flood_max:NUM_SI=5,REPLY_MODE=1,SEED=9,PING_PERIOD=256,PING_LEN=2048,ALIGNED=1,MAC_RAND_STALL_PCT=5"
+    "handler_arp_flood:NUM_SI=5,REPLY_MODE=1,SEED=10,PING_PERIOD=200,ALIGNED=1,MAC_RAND_STALL_PCT=5,ARP_TICK=100,ARP_RETRY_MS=1"
     "selftest:NUM_SI=5,REPLY_MODE=0,SEED=1,TRAFFIC_US=400,SELFTEST=1"
   )
 fi
@@ -63,7 +64,7 @@ fi
 # With five inputs the real handler is compiled in for the REPLY_MODE=1 runs.
 if [[ "${NUM_SI}" == "5" && -z "${TX_CHAIN_EXTRA_SRCS:-}" ]]; then
   H="${PROJECT_ROOT}/boards/ip/arp_icmp_handler_1.0/hdl"
-  TX_CHAIN_EXTRA_SRCS="${H}/inet_csum.v,${H}/arp_icmp_handler_rx.v,${H}/arp_icmp_handler_tx.v,${H}/arp_icmp_handler_regs.v,${H}/arp_icmp_handler.v"
+  TX_CHAIN_EXTRA_SRCS="${H}/inet_csum.v,${H}/arp_icmp_handler_rx.v,${H}/arp_icmp_handler_tx.v,${H}/arp_icmp_handler_arp.v,${H}/arp_icmp_handler_txmux.v,${H}/arp_icmp_handler_regs.v,${H}/arp_icmp_handler.v"
 fi
 
 echo "GATE COMMAND: ${SCRIPT_DIR}/sim_tx_chain.bash (NUM_SI=${NUM_SI}, ${#RUNS[@]} runs)" | tee "${LOG}"

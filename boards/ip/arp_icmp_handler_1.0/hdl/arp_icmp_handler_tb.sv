@@ -8,7 +8,10 @@
 // this file's own RFC 1071 checksum, not by patching the request the way
 // the DUT does. The monitor compares every reply byte for byte, including
 // the last word's tkeep, and fails on any missing, extra or reordered
-// reply.
+// reply. ARP requests that the DUT sends on its own (the resolver, at
+// reset and when the addresses change) are checked byte for byte against a
+// request built here and counted separately; the resolver's behaviour is
+// tested in arp_icmp_handler_arp_tb.sv.
 //
 // MODE: 0 normal
 //       1 checker self-test with a stub: the monitor never sees a reply;
@@ -24,8 +27,9 @@ module arp_icmp_handler_tb #(
     parameter integer RX_GAP_PCT = 10,    // chance of an idle beat in a frame
     parameter integer TX_READY_PCT = 70   // chance tready is high per cycle
 );
-    localparam [47:0] OUR_MAC = 48'h001A_2B3C_4D5E;
+    localparam [47:0] OUR_MAC = 48'h024D_4550_0001;
     localparam [31:0] OUR_IP  = 32'hC0A8_0463;
+    localparam [31:0] DST_IP  = 32'hC0A8_0401;
     localparam [47:0] HOST_MAC = 48'h0C42_A1B2_C3D4;
     localparam [31:0] HOST_IP  = 32'hC0A8_0401;
     localparam [47:0] BCAST = 48'hFFFF_FFFF_FFFF;
@@ -48,7 +52,7 @@ module arp_icmp_handler_tb #(
     // ------------------------------------------------------------------
     // DUT
     // ------------------------------------------------------------------
-    reg  [4:0]  awaddr = 0, araddr = 0;
+    reg  [5:0]  awaddr = 0, araddr = 0;
     reg         awvalid = 0, wvalid = 0, bready = 0, arvalid = 0, rready = 0;
     reg  [31:0] wdata = 0;
     reg  [3:0]  wstrb = 4'hF;
@@ -64,6 +68,9 @@ module arp_icmp_handler_tb #(
     reg         tx_tready = 1'b0;
     wire [63:0] tx_tdata;
     wire [7:0]  tx_tkeep;
+    wire [47:0] o_src_mac, o_dst_mac;
+    wire [31:0] o_src_ip, o_dst_ip;
+    wire        o_dst_valid;
 
     arp_icmp_handler dut (
         .s00_axi_aclk(axi_clk), .s00_axi_aresetn(axi_resetn),
@@ -81,7 +88,9 @@ module arp_icmp_handler_tb #(
         .tx_aclk(tx_clk), .tx_aresetn(tx_resetn),
         .m_axis_tx_tvalid(tx_tvalid), .m_axis_tx_tready(tx_tready),
         .m_axis_tx_tdata(tx_tdata), .m_axis_tx_tkeep(tx_tkeep),
-        .m_axis_tx_tlast(tx_tlast)
+        .m_axis_tx_tlast(tx_tlast),
+        .src_mac(o_src_mac), .src_ip(o_src_ip), .dst_ip(o_dst_ip),
+        .dst_mac(o_dst_mac), .dst_valid(o_dst_valid)
     );
 
     // ------------------------------------------------------------------
@@ -299,6 +308,42 @@ module arp_icmp_handler_tb #(
     integer   frames_seen = 0;
     integer   l2;
     reg       dup_pending = 1'b0;
+    integer   req_seen = 0;           // ARP requests sent by the DUT
+    reg [47:0] cur_mac;
+    reg [31:0] cur_ip;
+
+    // A frame from the DUT that is an ARP request (opcode 1) is the
+    // resolver's: it must be exactly the request for the current addresses.
+    function automatic is_request;
+        is_request = got_len == 60 && got[12] == 8'h08 && got[13] == 8'h06
+                     && got[20] == 8'h00 && got[21] == 8'h01;
+    endfunction
+    // Built in its own buffer: fb belongs to the stimulus thread.
+    reg [7:0] rq [0:59];
+    task automatic check_request;
+        integer i;
+        begin
+            for (i = 0; i < 60; i = i + 1) rq[i] = 8'h00;
+            for (i = 0; i < 6; i = i + 1) begin
+                rq[i] = 8'hFF;                              // broadcast
+                rq[6 + i] = cur_mac[47 - 8*i -: 8];
+                rq[22 + i] = cur_mac[47 - 8*i -: 8];        // sender MAC
+            end
+            rq[12] = 8'h08; rq[13] = 8'h06;
+            rq[14] = 8'h00; rq[15] = 8'h01; rq[16] = 8'h08; rq[17] = 8'h00;
+            rq[18] = 8'd6;  rq[19] = 8'd4;  rq[20] = 8'h00; rq[21] = 8'h01;
+            for (i = 0; i < 4; i = i + 1) begin
+                rq[28 + i] = cur_ip[31 - 8*i -: 8];         // sender IP
+                rq[38 + i] = DST_IP[31 - 8*i -: 8];         // target IP
+            end
+            for (i = 0; i < 60; i = i + 1)
+                if (got[i] !== rq[i]) begin
+                    err("resolver request byte differs");
+                    i = 60;
+                end
+            req_seen = req_seen + 1;
+        end
+    endtask
 
     task automatic compare_frame;
         integer i, idx;
@@ -333,7 +378,10 @@ module arp_icmp_handler_tb #(
                 end else if (!tx_tlast) begin
                     err("tkeep gap before tlast");
                 end
-            if (tx_tlast) begin
+            if (tx_tlast && is_request()) begin
+                check_request();
+                got_len = 0;
+            end else if (tx_tlast) begin
                 frames_seen = frames_seen + 1;
                 if (MODE == 2 && frames_seen == 3) got[20] = got[20] ^ 8'h10;
                 if (MODE == 3 && frames_seen == 3) begin
@@ -350,7 +398,7 @@ module arp_icmp_handler_tb #(
     // ------------------------------------------------------------------
     // AXI4-Lite master
     // ------------------------------------------------------------------
-    task automatic axi_write(input [4:0] a, input [31:0] d);
+    task automatic axi_write(input [5:0] a, input [31:0] d);
         begin
             @(posedge axi_clk);
             awaddr <= a; wdata <= d; wstrb <= 4'hF;
@@ -364,7 +412,7 @@ module arp_icmp_handler_tb #(
         end
     endtask
 
-    task automatic axi_read(input [4:0] a, output [31:0] d);
+    task automatic axi_read(input [5:0] a, output [31:0] d);
         begin
             @(posedge axi_clk);
             araddr <= a; arvalid <= 1'b1; rready <= 1'b1;
@@ -381,9 +429,6 @@ module arp_icmp_handler_tb #(
     // ------------------------------------------------------------------
     // Cases
     // ------------------------------------------------------------------
-    reg [47:0] cur_mac;
-    reg [31:0] cur_ip;
-
     task automatic begin_case(input [8*48-1:0] name);
         begin
             case_name = name;
@@ -475,12 +520,20 @@ module arp_icmp_handler_tb #(
         // --- registers: reset values (step 4) --------------------------
         begin_case("register reset values");
         axi_read(5'h00, rd); if (rd !== 32'h3) err("CTRL reset value");
-        axi_read(5'h04, rd); if (rd !== 32'h2B3C4D5E) err("MAC_LSB reset value");
-        axi_read(5'h08, rd); if (rd !== 32'h0000001A) err("MAC_MSB reset value");
+        axi_read(5'h04, rd); if (rd !== 32'h45500001) err("MAC_LSB reset value");
+        axi_read(5'h08, rd); if (rd !== 32'h0000024D) err("MAC_MSB reset value");
         axi_read(5'h0C, rd); if (rd !== 32'hC0A80463) err("IP_ADDR reset value");
         axi_read(5'h10, rd); if (rd !== 32'h0) err("ARP_REPLIES reset value");
         axi_read(5'h14, rd); if (rd !== 32'h0) err("ICMP_REPLIES reset value");
         axi_read(5'h18, rd); if (rd !== 32'h0) err("DROPPED reset value");
+        axi_read(6'h1C, rd); if (rd !== DST_IP) err("DST_IP reset value");
+        axi_read(6'h20, rd); if (rd !== 32'h0) err("DST_MAC_LSB reset value");
+        axi_read(6'h24, rd); if (rd !== 32'h0) err("DST_MAC_MSB reset value");
+        axi_read(6'h28, rd); if (rd[1:0] !== 2'b00) err("ARP_STATUS reset value");
+        axi_read(6'h30, rd); if (rd !== 32'h0) err("ARP_RESOLVES reset value");
+        axi_read(6'h34, rd); if (rd !== 32'h0) err("unused offset reads 0");
+        if (o_src_mac !== OUR_MAC || o_src_ip !== OUR_IP || o_dst_ip !== DST_IP
+            || o_dst_valid !== 1'b0) err("stream address ports at reset");
         end_case(1'b0);
 
         // --- ARP (step 2/3) --------------------------------------------
@@ -685,21 +738,25 @@ module arp_icmp_handler_tb #(
             if (cnt_icmp_rd != want_icmp) err("ICMP_REPLIES differs from testbench count");
             if (cnt_drop_rd != want_drop) err("DROPPED differs from testbench count");
         end
-        $display("TB_COUNTERS arp=%0d/%0d icmp=%0d/%0d drop=%0d/%0d",
-                 cnt_arp_rd, want_arp, cnt_icmp_rd, want_icmp, cnt_drop_rd, want_drop);
+        axi_read(6'h2C, rd);
+        if (MODE == 0 && (rd != req_seen || req_seen != 1))
+            err("ARP_REQUESTS differs from the requests seen (one at reset)");
+        $display("TB_COUNTERS arp=%0d/%0d icmp=%0d/%0d drop=%0d/%0d requests=%0d/%0d",
+                 cnt_arp_rd, want_arp, cnt_icmp_rd, want_icmp, cnt_drop_rd, want_drop,
+                 rd, req_seen);
         end_case(1'b0);
 
         // --- configuration changes (step 4) ----------------------------
-        begin_case("new ip and mac used from the next frame");
-        axi_write(5'h0C, 32'hC0A80A0B);
-        axi_write(5'h04, 32'h00000102);
-        axi_write(5'h08, 32'h00000200);   // MAC 02:00:00:00:01:02
+        begin_case("new ip used from the next frame; mac is read-only");
         cur_ip = 32'hC0A80A0B;
-        cur_mac = 48'h0200_0000_0102;
+        axi_write(5'h0C, 32'hC0A80A0B);
+        axi_write(5'h04, 32'h00000102);   // ignored: the MAC is fixed
+        axi_write(5'h08, 32'h00000200);
         repeat (100) @(posedge axi_clk);
         axi_read(5'h0C, rd); if (rd !== 32'hC0A80A0B) err("IP_ADDR read back");
-        axi_read(5'h04, rd); if (rd !== 32'h00000102) err("MAC_LSB read back");
-        axi_read(5'h08, rd); if (rd !== 32'h00000200) err("MAC_MSB read back");
+        axi_read(5'h04, rd); if (rd !== 32'h45500001) err("MAC_LSB changed by a write");
+        axi_read(5'h08, rd); if (rd !== 32'h0000024D) err("MAC_MSB changed by a write");
+        if (o_src_ip !== 32'hC0A80A0B) err("src_ip port does not follow IP_ADDR");
         arp_req(BCAST, 16'h0001, cur_ip, 8'h00);
         expect_arp_reply(HOST_MAC, HOST_IP, cur_mac, cur_ip);
         send_req(1'b0, RX_GAP_PCT);
@@ -708,10 +765,10 @@ module arp_icmp_handler_tb #(
         send_req(1'b0, RX_GAP_PCT);
         end_case(1'b1);
 
-        begin_case("old ip and mac no longer answered");
+        begin_case("old ip and another mac not answered");
         arp_req(BCAST, 16'h0001, OUR_IP, 8'h00);
         send_req(1'b0, RX_GAP_PCT);
-        eth(OUR_MAC, HOST_MAC, 16'h0800);
+        eth(48'h0200_0000_0102, HOST_MAC, 16'h0800);
         ipv4_icmp(8'h00, 16'h9, 16'h4000, 8'd64, 8'd1, HOST_IP, cur_ip, 5, 8'd8, 8'd0,
                   16'h1, 16'h9, 56, 1, 1'b0);
         pad60(8'h00); fb_to_req(); send_req(1'b0, RX_GAP_PCT);
@@ -780,6 +837,8 @@ module arp_icmp_handler_tb #(
 
         // --- verdict ---------------------------------------------------
         repeat (200) @(posedge axi_clk);
+        // one request at reset, one for the new IP, one after the TX reset
+        if (MODE == 0 && req_seen != 3) err("resolver requests seen differ from 3");
         $display("TB_SUMMARY mode=%0d positive=%0d (failed %0d) negative=%0d (failed %0d) errors=%0d detected=%0d",
                  MODE, n_pos, n_pos_failed, n_neg, n_neg_failed, errors, detected);
         case (MODE)

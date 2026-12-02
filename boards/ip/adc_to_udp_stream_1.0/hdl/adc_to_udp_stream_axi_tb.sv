@@ -14,10 +14,9 @@ module adc_to_udp_stream_axi_tb;
     localparam [6:0] REG_CTRL                    = 7'h00;
     localparam [6:0] REG_FREQUENCY_IDX           = 7'h04;
     localparam [6:0] REG_RECEIVED_COUNTER        = 7'h08;
-    localparam [6:0] REG_ETH_DST_MAC_LSB         = 7'h0C;
-    localparam [6:0] REG_ETH_DST_MAC_MSB         = 7'h10;
-    localparam [6:0] REG_IP_SRC_ADDR             = 7'h14;
-    localparam [6:0] REG_IP_DST_ADDR             = 7'h18;
+    // 0x0C-0x18 reserved (the addresses come from arp_icmp_handler)
+    localparam [6:0] REG_RESERVED_0C             = 7'h0C;
+    localparam [6:0] REG_RESERVED_18             = 7'h18;
     localparam [6:0] REG_IP_SRC_PORT             = 7'h1C;
     localparam [6:0] REG_IP_DST_PORT             = 7'h20;
     localparam [6:0] REG_SAMPLE_IDX_OFFSET_LSB   = 7'h24;
@@ -27,6 +26,7 @@ module adc_to_udp_stream_axi_tb;
     localparam [6:0] REG_SAMPLE_RATE_NUM_MSB     = 7'h34;
     localparam [6:0] REG_SAMPLE_RATE_DEN_LSB     = 7'h38;
     localparam [6:0] REG_SAMPLE_RATE_DEN_MSB     = 7'h3C;
+    localparam [6:0] REG_DROPPED_NO_DST          = 7'h40;
 
     // S00 AXI4-Lite signals
     reg s00_axi_aclk;
@@ -114,6 +114,11 @@ module adc_to_udp_stream_axi_tb;
         .m00_axis_tuser(m00_axis_tuser),
         .m00_axis_tlast(m00_axis_tlast),
         .m00_axis_tready(m00_axis_tready),
+        .src_mac(48'h024D_4550_0001),
+        .src_ip(32'hC0A8_0463),
+        .dst_ip(32'hC0A8_0401),
+        .dst_mac(48'h0C42_A1B2_C3D4),
+        .dst_valid(1'b1),
         .pps_comp(pps_comp)
     );
 
@@ -183,8 +188,9 @@ module adc_to_udp_stream_axi_tb;
         // Register map and reset defaults
         expect_read(REG_CTRL, 32'h0000_0001, "REG_CTRL reset default");
         expect_read(REG_FREQUENCY_IDX, 32'h0000_0000, "REG_FREQUENCY_IDX reset default");
-        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "REG_ETH_DST_MAC_LSB reset default");
-        expect_read(REG_ETH_DST_MAC_MSB, 32'h0000_FFFF, "REG_ETH_DST_MAC_MSB reset default");
+        expect_read(REG_RESERVED_0C, 32'h0000_0000, "Reserved 0x0C reads zero");
+        expect_read(REG_RESERVED_18, 32'h0000_0000, "Reserved 0x18 reads zero");
+        expect_read(REG_DROPPED_NO_DST, 32'h0000_0000, "REG_DROPPED_NO_DST reset default");
         expect_read(REG_SAMPLE_RATE_NUM_LSB, 32'h493E_0000, "REG_SAMPLE_RATE_NUM_LSB reset default");
         expect_read(REG_SAMPLE_RATE_NUM_MSB, 32'h0000_0000, "REG_SAMPLE_RATE_NUM_MSB reset default");
         expect_read(REG_SAMPLE_RATE_DEN_LSB, 32'h0000_0010, "REG_SAMPLE_RATE_DEN_LSB reset default");
@@ -213,11 +219,11 @@ module adc_to_udp_stream_axi_tb;
         axi_write_same_cycle(REG_FREQUENCY_IDX, 32'h1357_9BDF, 4'hF);
         expect_read(REG_FREQUENCY_IDX, 32'h1357_9BDF, "REG_FREQUENCY_IDX write");
 
-        axi_write_same_cycle(REG_IP_SRC_ADDR, 32'hC0A8_0464, 4'hF);
-        expect_read(REG_IP_SRC_ADDR, 32'hC0A8_0464, "REG_IP_SRC_ADDR write");
-
-        axi_write_same_cycle(REG_IP_DST_ADDR, 32'hC0A8_0465, 4'hF);
-        expect_read(REG_IP_DST_ADDR, 32'hC0A8_0465, "REG_IP_DST_ADDR write");
+        // Former address registers are reserved: writes are ignored
+        axi_write_same_cycle(REG_RESERVED_0C, 32'hA1B2_C3D4, 4'hF);
+        expect_read(REG_RESERVED_0C, 32'h0000_0000, "Reserved 0x0C write ignored");
+        axi_write_same_cycle(REG_RESERVED_18, 32'hC0A8_0465, 4'hF);
+        expect_read(REG_RESERVED_18, 32'h0000_0000, "Reserved 0x18 write ignored");
 
         axi_write_same_cycle(REG_SAMPLE_IDX_OFFSET_LSB, 32'h89AB_CDEF, 4'hF);
         expect_read(REG_SAMPLE_IDX_OFFSET_LSB, 32'h89AB_CDEF, "REG_SAMPLE_IDX_OFFSET_LSB write");
@@ -244,13 +250,8 @@ module adc_to_udp_stream_axi_tb;
         axi_write_same_cycle(REG_IP_DST_PORT, 32'hDCBA_BEEF, 4'hF);
         expect_read(REG_IP_DST_PORT, 32'h0000_BEEF, "REG_IP_DST_PORT write");
 
-        // Destination MAC LSB is staged until the MSB register commits it
-        axi_write_same_cycle(REG_ETH_DST_MAC_LSB, 32'hA1B2_C3D4, 4'hF);
-        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "REG_ETH_DST_MAC_LSB staged not committed");
-
-        axi_write_same_cycle(REG_ETH_DST_MAC_MSB, 32'h0000_1122, 4'hF);
-        expect_read(REG_ETH_DST_MAC_MSB, 32'h0000_1122, "REG_ETH_DST_MAC_MSB after commit");
-        expect_read(REG_ETH_DST_MAC_LSB, 32'hA1B2_C3D4, "REG_ETH_DST_MAC_LSB after commit");
+        axi_write_same_cycle(REG_DROPPED_NO_DST, 32'h0000_0005, 4'hF);
+        expect_read(REG_DROPPED_NO_DST, 32'h0000_0000, "REG_DROPPED_NO_DST write ignored");
 
         // Read-only registers ignore writes
         axi_write_same_cycle(REG_RECEIVED_COUNTER, 32'hCAFE_BABE, 4'hF);
@@ -594,17 +595,6 @@ module adc_to_udp_stream_axi_tb;
         end
 
         $display("Step 14 S01 counter CDC checks completed.");
-
-        // ---------------------------------------------------------------
-        // Step 15: destination-MAC MSB-only commit after reset keeps the
-        // low four bytes at the broadcast default (staged LSB resets to FF).
-        // ---------------------------------------------------------------
-        pulse_s00_reset("Step 15 reset before MSB-only MAC write");
-        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "Step 15 MAC LSB default after reset");
-        axi_write_same_cycle(REG_ETH_DST_MAC_MSB, 32'h0000_3344, 4'hF);
-        expect_read(REG_ETH_DST_MAC_MSB, 32'h0000_3344, "Step 15 MAC MSB after MSB-only commit");
-        expect_read(REG_ETH_DST_MAC_LSB, 32'hFFFF_FFFF, "Step 15 MAC LSB unchanged by MSB-only commit");
-        $display("Step 15 MAC staging reset checks completed.");
 
         // Final pass/fail
         if (total_failures == 0) begin

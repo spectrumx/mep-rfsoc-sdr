@@ -1,7 +1,7 @@
 # Known bugs
 
-Open problems found on hardware, and accepted design limits found in
-simulation, that are not fixed in this branch. Each entry gives the symptom,
+Open problems found on hardware, accepted design limits found in
+simulation, and test-setup limitations, that are not fixed in this branch. Each entry gives the symptom,
 how it was measured, what is known about the cause, and the workaround.
 IP-level errata for `adc_to_udp_stream` are in
 `boards/ip/adc_to_udp_stream_1.0/ERRATA.md`.
@@ -113,6 +113,7 @@ Frames are still intact and in order; on hardware, push-back on
 | `saturated` | always-valid 1514-byte frames | 99.1% | 258659 |
 | `handler_flood_fast` | real handler, 1514-byte pings at line rate | 90.1% | 0 |
 | `handler_flood_max` | real handler, 2048-byte pings at line rate | 92.8% | 0 |
+| `handler_arp_flood` | real handler, pings at line rate plus an ARP request every ~0.7 us | 91.4% | 0 |
 
 Under the line-rate floods the handler answered 127 requests and dropped
 the rest while busy (1436 of 1563, and 1094 of 1221).
@@ -139,3 +140,57 @@ has left, so it cannot keep its input requesting.
   switch arbitration that gives the streams priority.
 - The saturated runs stay in the simulation as a report
   (`TX_CHAIN_LIMIT` line) so a change in headroom is visible.
+
+## KB-3: start timestamps are one second high if the PPS edge is not on the system second
+
+| | |
+|---|---|
+| Affects | `capture_next_pps` and `capture_synced_pps` (the `sample_idx` of every packet) |
+| Streams | all four, by the same amount |
+| Size | exactly one second (`f_s` samples) |
+| Rate | test setup: 7 of 10 legacy starts, and starts in both modes in HW8; deployed setup: none expected |
+| Status | open; test-setup condition, safeguard not implemented |
+
+### Symptom
+
+The first packet of a capture carries `sample_idx = (t + 1) * f_s`, where `t`
+is the board's system-time second when the start was commanded. On the test
+bench some captures are labelled one second later than the PPS edge they
+actually started on. Sample continuity, the `D` invariant and cross-stream
+alignment are not affected; only the absolute time label is.
+
+### Measurement (hardware tests HW1, HW8, 2026-12-01)
+
+The test GPSDO's PPS edge arrives about 0.25 s after each NTP second (the
+first packet of every start is at second + 0.253 s on the capture host): the
+GPSDO is not UTC-aligned, and the board and the capture host keep time from
+network NTP. 7 of 10 legacy starts were labelled one second high; HW8 shows
+the flip in both start modes.
+
+### Cause
+
+`_write_next_pps_sample_offset` (`src/mep_rfsoc_sdr/capture_control.py`)
+waits for the first half of a system-time second, then labels the capture
+`int(now) + 1` and arms it for the next PPS edge. That is right only when
+the PPS edge falls on the system second (board clock within about 0.1 s of
+the PPS). With the edge 0.25 s into the second, a start armed before that
+edge begins one second earlier than its label.
+
+### Impact
+
+- Deployed systems take the capture host's time from GPS PPS over UART,
+  the board's NTP from the capture host, and the RFSoC PPS from the same
+  GPS, so the edge is on the second and labels are right.
+- On any setup whose PPS is not aligned to the board's clock, absolute
+  timestamps can be one second off. Relative timing within a capture is
+  correct.
+
+### Workaround
+
+- For representative tests use a GPS-locked GPSDO, or the same GPS PPS
+  that disciplines the board's clock.
+- Possible safeguard (not implemented): at arm time, measure the PPS edge
+  against system time (`PPS_COUNTER` or the PPS sync controller's
+  `pps_sequence`) and warn or refuse a timed start if it is more than
+  about 50 ms off the second.
+

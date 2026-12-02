@@ -4,6 +4,15 @@
 // Self-checking AXIS-focused scaffold for adc_to_udp_stream_v1_0.
 // This testbench is separate from check_udp_packet_tb.sv so the original
 // packet-byte checker can remain the manual golden steady-state regression.
+//
+// DST_MODE (addresses on the src_mac .. dst_valid ports):
+//   0  resolved throughout: every packet carries address set A
+//   1  dst_valid low when the second packet's header is built: that packet
+//      is not sent, DROPPED_NO_DST counts 1, and the next packet is whole
+//      and continues the samples exactly one packet later
+//   2  the address ports change to set B in the middle of the second
+//      packet: that packet still carries set A, the next ones set B
+// Every packet's addresses and IPv4 header checksum are checked.
 ///////////////////////////////////////////////////////////////////////////////
 
 `timescale 1 ns / 1 ps
@@ -16,6 +25,7 @@ module adc_to_udp_stream_axis_tb;
     parameter integer C_M00_AXIS_TDATA_WIDTH = 64;
     parameter integer C_M00_AXIS_TKEEP_WIDTH = 8;
     parameter integer UDP_PORT = 60133;
+    parameter integer DST_MODE = 0;
 
     localparam integer NUM_INPUT_BEATS = 6144;
     localparam integer WORDS_PER_PACKET = 4096;
@@ -60,6 +70,17 @@ module adc_to_udp_stream_axis_tb;
     wire m00_axis_tlast;
     reg m00_axis_tready;
 
+    // Address sets A and B.
+    localparam [47:0] SRC_MAC_A = 48'h024D_4550_0001, DST_MAC_A = 48'h0C42_A1B2_C3D4;
+    localparam [31:0] SRC_IP_A = 32'hC0A8_0463, DST_IP_A = 32'hC0A8_0401;
+    localparam [47:0] SRC_MAC_B = 48'h024D_4550_0001, DST_MAC_B = 48'h0C42_A1B2_C3D5;
+    localparam [31:0] SRC_IP_B = 32'hC0A8_0462, DST_IP_B = 32'hC0A8_0402;
+    reg [47:0] src_mac_p = SRC_MAC_A, dst_mac_p = DST_MAC_A;
+    reg [31:0] src_ip_p = SRC_IP_A, dst_ip_p = DST_IP_A;
+    reg        set_b = 1'b0;
+    integer    upd_count = 0;       // packet headers built since reset
+    wire       dst_valid_p = !(DST_MODE == 1 && upd_count == 1);
+
     adc_to_udp_stream_v1_0 #(
         .C_S00_AXI_DATA_WIDTH(C_S00_AXI_DATA_WIDTH),
         .C_S00_AXI_ADDR_WIDTH(C_S00_AXI_ADDR_WIDTH),
@@ -102,8 +123,14 @@ module adc_to_udp_stream_axis_tb;
         .m00_axis_tuser(m00_axis_tuser),
         .m00_axis_tlast(m00_axis_tlast),
         .m00_axis_tready(m00_axis_tready),
+        .src_mac(src_mac_p),
+        .src_ip(src_ip_p),
+        .dst_ip(dst_ip_p),
+        .dst_mac(dst_mac_p),
+        .dst_valid(dst_valid_p),
         .pps_comp(1'b1)
     );
+
 
     initial begin
         s00_axi_aclk = 1'b0;
@@ -577,8 +604,11 @@ module adc_to_udp_stream_axis_tb;
 
                 if (m00_axis_tlast) begin
                     reconstruct_packet_bytes(beat_count);
+                    check_addresses(packet_index);
                     if ((packet_index >= 1) && (packet_index <= 3)) begin
-                        verify_payload_packet(packet_index);
+                        // mode 1: the second packet was not sent, so received
+                        // packet n >= 1 is sent packet n + 1
+                        verify_payload_packet(packet_index + ((DST_MODE == 1) ? 1 : 0));
                     end
                     packet_index = packet_index + 1;
                     beat_count <= 0;
@@ -613,6 +643,49 @@ module adc_to_udp_stream_axis_tb;
                              m00_axis_tvalid, m00_axis_tdata, m00_axis_tkeep,
                              m00_axis_tlast, m00_axis_tuser);
                 end
+            end
+        end
+    endtask
+
+    always @(posedge m00_axis_aclk) begin
+        if (dut.update_packet_s01 && m00_axis_aresetn && !dut.user_reset_m00)
+            upd_count <= upd_count + 1;
+        // mode 2: switch to set B in the middle of the second packet
+        if (DST_MODE == 2 && !set_b && packet_index == 1 && beat_count == 300) begin
+            set_b <= 1'b1;
+            src_mac_p <= SRC_MAC_B; dst_mac_p <= DST_MAC_B;
+            src_ip_p <= SRC_IP_B; dst_ip_p <= DST_IP_B;
+        end
+    end
+
+    // Addresses and IPv4 header checksum of the received packet.
+    task automatic check_addresses;
+        input integer pkt;
+        reg use_b;
+        reg [47:0] em_src, em_dst;
+        reg [31:0] ei_src, ei_dst;
+        reg [31:0] sum;
+        integer k;
+        begin
+            use_b = (DST_MODE == 2) && (pkt >= 2);
+            em_src = use_b ? SRC_MAC_B : SRC_MAC_A;  em_dst = use_b ? DST_MAC_B : DST_MAC_A;
+            ei_src = use_b ? SRC_IP_B : SRC_IP_A;    ei_dst = use_b ? DST_IP_B : DST_IP_A;
+            if ({pkt_byte_stream[0], pkt_byte_stream[1], pkt_byte_stream[2],
+                 pkt_byte_stream[3], pkt_byte_stream[4], pkt_byte_stream[5]} !== em_dst ||
+                {pkt_byte_stream[6], pkt_byte_stream[7], pkt_byte_stream[8],
+                 pkt_byte_stream[9], pkt_byte_stream[10], pkt_byte_stream[11]} !== em_src ||
+                {pkt_byte_stream[26], pkt_byte_stream[27], pkt_byte_stream[28], pkt_byte_stream[29]} !== ei_src ||
+                {pkt_byte_stream[30], pkt_byte_stream[31], pkt_byte_stream[32], pkt_byte_stream[33]} !== ei_dst) begin
+                byte_check_failures = byte_check_failures + 1;
+                $display("FAIL: packet %0d addresses differ from set %s", pkt, use_b ? "B" : "A");
+            end
+            sum = 0;
+            for (k = 14; k < 34; k = k + 2)
+                sum = sum + {pkt_byte_stream[k], pkt_byte_stream[k + 1]};
+            while (sum[31:16] != 0) sum = sum[15:0] + sum[31:16];
+            if (sum[15:0] !== 16'hFFFF) begin
+                byte_check_failures = byte_check_failures + 1;
+                $display("FAIL: packet %0d IPv4 header checksum invalid", pkt);
             end
         end
     endtask
@@ -737,6 +810,16 @@ module adc_to_udp_stream_axis_tb;
     task automatic finish_axis_test;
         begin
             test_done = 1;
+            if (dut.dropped_no_dst_m00 !== ((DST_MODE == 1) ? 1 : 0)) begin
+                protocol_failures = protocol_failures + 1;
+                $display("FAIL: DROPPED_NO_DST is %0d, expected %0d",
+                         dut.dropped_no_dst_m00, (DST_MODE == 1) ? 1 : 0);
+            end
+            if (DST_MODE == 2 && !set_b) begin
+                protocol_failures = protocol_failures + 1;
+                $display("FAIL: mode 2 never switched to address set B");
+            end
+            $display("[AXIS] DST_MODE=%0d dropped_no_dst=%0d", DST_MODE, dut.dropped_no_dst_m00);
             if (!header_stall_done || !radio_stall_done || !payload_stall_done || !final_stall_done) begin
                 protocol_failures = protocol_failures + 1;
                 $display("FAIL: not all M00 stall scenarios executed: header=%0d radio=%0d payload=%0d final=%0d",

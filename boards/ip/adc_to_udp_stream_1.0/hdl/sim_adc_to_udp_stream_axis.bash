@@ -102,6 +102,12 @@ xvlog -sv \
   adc_to_udp_stream_axis_tb.sv
 
 xelab -debug typical adc_to_udp_stream_axis_tb glbl -s sim_adc_to_udp_stream_axis
+# Address modes (see the testbench header): 1 = unresolved packet dropped,
+# 2 = addresses change mid-packet.
+for mode in 1 2; do
+  xelab -debug typical adc_to_udp_stream_axis_tb glbl -generic_top "DST_MODE=${mode}" \
+    -s "sim_adc_to_udp_stream_axis_m${mode}"
+done
 
 if [[ "${USE_GUI}" -eq 1 ]]; then
   if [[ -f "${WCFG_FILE}" ]]; then
@@ -111,6 +117,11 @@ if [[ "${USE_GUI}" -eq 1 ]]; then
   fi
 else
   mkdir -p "${PROJECT_ROOT}/.cache"
+  for mode in 1 2; do
+    xsim "sim_adc_to_udp_stream_axis_m${mode}" -runall > "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream_axis-m${mode}.txt" 2>&1
+    grep -E '^(FAIL|\[AXIS\] DST_MODE|ADC_TO_UDP_STREAM_AXIS_PASS)' "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream_axis-m${mode}.txt" | sed "s/^/[mode ${mode}] /"
+    check_sim_log "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream_axis-m${mode}.txt" '^ADC_TO_UDP_STREAM_AXIS_PASS$'
+  done
   xsim sim_adc_to_udp_stream_axis -runall 2>&1 | tee "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream_axis-sim-results.txt"
   check_sim_log "${PROJECT_ROOT}/.cache/sim_adc_to_udp_stream_axis-sim-results.txt" '^ADC_TO_UDP_STREAM_AXIS_PASS$'
 fi

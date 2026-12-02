@@ -78,3 +78,32 @@ margin.
   or reduce the downstream FIFO depth without re-checking this budget.
 - If any of those change, connect the `overflow` outputs to a sticky status
   bit readable over AXI before relying on payload continuity.
+
+# Addresses Come From Ports; Unresolved Packets Are Dropped
+
+## Affected Interface
+
+- Inputs `src_mac`, `src_ip`, `dst_ip`, `dst_mac`, `dst_valid`, sampled on
+  `m00_axis_aclk` with no synchronizer.
+- Register `DROPPED_NO_DST` (0x40, read-only). Offsets 0x0C-0x18 (the former
+  `ETH_DST_MAC_LSB/MSB`, `IP_SRC_ADDR`, `IP_DST_ADDR`) are reserved: they read
+  0 and ignore writes.
+
+## Behavior
+
+- The Ethernet and IPv4 addresses and the IPv4 header checksum are taken
+  from the ports when each packet's header is built, together with
+  `dst_valid`. A change of the ports takes effect at the next packet; a
+  packet never mixes old and new addresses.
+- A packet whose header is built while `dst_valid` is low is not sent: no
+  beat is presented on M00, its payload drains from the ping-pong FIFO as if
+  every beat were accepted, `packet_idx` and `sample_idx` advance (the
+  receiver sees a gap of whole packets), and `DROPPED_NO_DST` counts it.
+  The stream never sends to a broadcast or unresolved address.
+
+## Integration Guidance
+
+Drive the ports from `arp_icmp_handler` (which changes `src_ip`, `dst_ip`
+and `dst_mac` only together with `dst_valid`, on its `tx_aclk`), and clock
+M00 from the same `tx_aclk`. Driving them from another clock domain needs a
+synchronizer outside this IP.

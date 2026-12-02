@@ -60,7 +60,17 @@ Command line options:
 | `--tx-center-freq` | unset | RFDC DAC mixer/NCO center frequency in MHz for selected TX channel(s). |
 | `--tx-offset-freq` | unset | Function-generator baseband offset frequency in MHz. If TX is otherwise requested, defaults to `0`. Must be less than `32 MHz` in magnitude. |
 | `--tx-amplitude` | `8191` | TX waveform peak amplitude in signed 14-bit DAC bins, `0..8191`. |
+| `--pps-sync` | disabled | Start with the PPS sync controller (both RFDC tiles released on the next PPS) instead of the legacy next-PPS gate; external clock only. |
+| `--src-ip` | bitstream default (`192.168.4.99`) | IPv4 address of the 10G interface (stream source, ARP and ping). |
+| `--dst-ip` | bitstream default (`192.168.4.1`) | IPv4 address the UDP streams are sent to; must be on the interface's subnet. Its MAC is found by ARP. |
+| `--arp-timeout` | `3` | Seconds a capture start waits for the destination to answer ARP. At startup, an unanswered destination leaves capture held in reset (the service stays up). |
 | `-l`, `--log-level` | `INFO` | Python logging level. |
+
+The streams go to the destination host's own MAC, which the FPGA finds by
+ARP; nothing is sent until the destination answers, and nothing is ever sent
+to the broadcast address. The capture host must own the destination IP on
+its 10G interface. Both IPs can also be changed over MQTT (`set src_ip`,
+`set dst_ip`); see [the ICD](docs/start_capture_icd.md).
 
 For direct control on the Zynq without MQTT, including the interactive TUI,
 IPython handoff, NDJSON agent protocol, and JSON batch plans, see
@@ -80,6 +90,21 @@ Initialize and build the Vivado project:
 cd boards/RFSoC4x2/mep-sdr
 init_design.bash --build
 ```
+The 10G interface's MAC is fixed in the image (default `02:4d:45:50:00:01`), and
+the interface and destination IPv4 addresses get their reset values from the
+build (defaults `192.168.4.99` and `192.168.4.1`). Override them when the
+project is created; every board on one LAN needs its own MAC:
+
+```bash
+MEP_ETH_MAC=02:4d:45:50:00:02 MEP_ETH_IP=192.168.4.98 init_design.bash --build
+# or, with the Makefile:
+make build ETH_MAC=02:4d:45:50:00:02 ETH_IP=192.168.4.98 ETH_DST_IP=192.168.4.1
+```
+
+The defaults and the checks (unicast MAC, valid host addresses) are in
+`boards/RFSoC4x2/mep-sdr/eth_addr.tcl`; the values used are printed in the
+build log and readable from the `arp_icmp_handler_0` registers.
+
 To only initialize the project, run init_design.bash without the build flag. This will create the Vivado project and instantiate the block design. The block design can then be manually opened in Vivado.
 
 ```bash

@@ -17,8 +17,10 @@ from threading import RLock
 
 if __package__ in (None, ""):
     import pps_sync_ctrl as pps
+    import net_interface as net
 else:
     from . import pps_sync_ctrl as pps
+    from . import net_interface as net
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +84,9 @@ class CaptureData:
     pps_count: int = 0
     pps_publish_interval_s: float = 0.0
     pps_sync: object = None  # PPS sync controller status dict, or None
+    network: object = None   # 10G interface address status dict, or None
+    network_error: object = None  # why the last capture start was refused
+    resolve_timeout_s: float = 3.0
     channels: tuple = field(default_factory=tuple)
 
     # The service still stores these values here for wire compatibility. The
@@ -131,6 +136,7 @@ def status_payload(data):
         "f_s": status_number(data.f_s),
         "pps_count": data.pps_count,
         "pps_sync": data.pps_sync,
+        "network": data.network,
         "channels": data.channels,
         "tx_enabled": data.tx_enabled,
         "tx_channels": data.tx_channels,
@@ -474,6 +480,89 @@ def pps_sync_for(data):
     return pps.PpsSyncCtrl.from_overlay(data.ol)
 
 
+def net_for(data):
+    """Interface address driver, or None if the bitstream has no handler."""
+    return net.NetInterface.from_overlay(data.ol)
+
+
+def refresh_network(data):
+    """Read the interface addresses, the resolver state and each stream's
+    count of packets dropped while the destination was unresolved."""
+    ni = net_for(data)
+    if ni is None:
+        data.network = None
+        return None
+    status = ni.status()
+    dropped = {}
+    for channel in ALL_CHANNELS:
+        stream = stream_for(channel, data)
+        if hasattr(stream, "read"):
+            dropped[channel] = int(stream.read(net.REG_STREAM_DROPPED_NO_DST))
+    status["dropped_no_dst"] = dropped
+    status["last_error"] = data.network_error
+    data.network = status
+    return status
+
+
+def require_destination(data):
+    """Refuse a capture start until the destination's MAC is resolved.
+
+    Without the handler (an older bitstream) there is nothing to wait for.
+    """
+    ni = net_for(data)
+    if ni is None:
+        return
+    try:
+        ni.wait_resolved(data.resolve_timeout_s)
+    except net.DestinationUnresolved as exc:
+        data.network_error = f"capture start refused: {exc}"
+        refresh_network(data)
+        raise
+    data.network_error = None
+
+
+def _require_rx_idle(data, what):
+    if data.state_RX == "active":
+        raise CommandError(f"{what} can only be changed while RX is inactive; send reset first")
+
+
+def set_network_addresses(data, src_ip=None, dst_ip=None):
+    """Set the interface and/or destination IPv4 address (RX must be idle)."""
+    ni = net_for(data)
+    if ni is None:
+        raise CommandError(f"this bitstream has no {net.IP_NAME}")
+    try:
+        src = None if src_ip is None else net.parse_host_ip(src_ip, "source IP")
+        dst = None if dst_ip is None else net.parse_host_ip(dst_ip, "destination IP")
+        new_src = src if src is not None else ni.read(net.REG_IP_ADDR)
+        new_dst = dst if dst is not None else ni.read(net.REG_DST_IP)
+        if new_src == new_dst:
+            raise ValueError(f"source and destination IP are both {net.ip_text(new_src)}")
+        # Write in an order that never makes the two equal in between.
+        if dst is not None and dst == ni.read(net.REG_IP_ADDR):
+            ni.write(net.REG_IP_ADDR, new_src)
+            ni.write(net.REG_DST_IP, new_dst)
+        else:
+            if dst is not None:
+                ni.write(net.REG_DST_IP, new_dst)
+            if src is not None:
+                ni.write(net.REG_IP_ADDR, new_src)
+    except ValueError as exc:
+        raise CommandError(str(exc)) from exc
+    logging.info("10G interface %s, destination %s", net.ip_text(new_src), net.ip_text(new_dst))
+    refresh_network(data)
+
+
+def set_src_ip(value, data):
+    _require_rx_idle(data, "src_ip")
+    set_network_addresses(data, src_ip=value)
+
+
+def set_dst_ip(value, data):
+    _require_rx_idle(data, "dst_ip")
+    set_network_addresses(data, dst_ip=value)
+
+
 def select_legacy_pps_mode(data):
     """Put the PPS sync controller in bypass so legacy capture runs alone.
 
@@ -505,6 +594,7 @@ def _write_next_pps_sample_offset(data):
 
 
 def capture_now(data):
+    require_destination(data)
     select_legacy_pps_mode(data)
     set_channel_ctrl(Ctrl.RESET, data)
     for channel in data.channels:
@@ -515,6 +605,7 @@ def capture_now(data):
 
 
 def capture_next_pps(data):
+    require_destination(data)
     select_legacy_pps_mode(data)
     set_channel_ctrl(Ctrl.RESET, data)
     data.pps_count = 0
@@ -538,6 +629,7 @@ def capture_synced_pps(data):
             f"({pps.IP_NAME}), which this bitstream does not have"
         )
     ctrl.check_version()
+    require_destination(data)
     set_channel_ctrl(Ctrl.RESET, data)
     data.pps_count = 0
     _write_next_pps_sample_offset(data)
@@ -630,6 +722,11 @@ def initialize_hardware(args, data, overlay_factory=None):
     logging.info("Waiting %.1fs for overlay/fabric settle", OVERLAY_SETTLE_TIME_S)
     time.sleep(OVERLAY_SETTLE_TIME_S)
     data.clock_source = "internal" if args.internal_clock else "external"
+    data.resolve_timeout_s = getattr(args, "arp_timeout", data.resolve_timeout_s)
+    src_ip = getattr(args, "src_ip", None)
+    dst_ip = getattr(args, "dst_ip", None)
+    if src_ip is not None or dst_ip is not None:
+        set_network_addresses(data, src_ip=src_ip, dst_ip=dst_ip)
     data.ol.configure_clock(data.clock_source)
     configure_initial_tx(args, data)
     if args.tx_start:
@@ -651,6 +748,16 @@ def initialize_hardware(args, data, overlay_factory=None):
 def start_initial_capture(args, data):
     if args.reset:
         return
+    try:
+        _start_initial_capture(args, data)
+    except net.DestinationUnresolved as exc:
+        # Keep the service up with capture held in reset; a later start
+        # command retries once the destination answers.
+        logging.error("Initial capture not started: %s", exc)
+        set_channel_ctrl(Ctrl.RESET, data)
+
+
+def _start_initial_capture(args, data):
     if args.internal_clock:
         if getattr(args, "pps_sync", False):
             logging.warning("--pps-sync needs the external clock and PPS; "
@@ -680,6 +787,7 @@ def refresh_pps_sync(data):
 def refresh_pps_count(data):
     data.pps_count = read_pps_counter(data)
     refresh_pps_sync(data)
+    refresh_network(data)
     return data.pps_count
 
 
@@ -856,6 +964,7 @@ class CaptureController:
                 # The first "ready" status is published from this state, so
                 # read the controller now (None without one, as before).
                 refresh_pps_sync(self.data)
+                refresh_network(self.data)
             except Exception:
                 self.data.state = "error"
                 raise
@@ -886,6 +995,16 @@ class CaptureController:
     def capture_synced_pps(self):
         with self.data.hardware_lock:
             capture_synced_pps(self.data)
+            return self.status(refresh=True)
+
+    def set_src_ip(self, value):
+        with self.data.hardware_lock:
+            set_src_ip(value, self.data)
+            return self.status(refresh=True)
+
+    def set_dst_ip(self, value):
+        with self.data.hardware_lock:
+            set_dst_ip(value, self.data)
             return self.status(refresh=True)
 
     def set_rx_channels(self, value):

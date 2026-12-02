@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ARP/ICMP handler simulation (plan steps 1-4). Run from any directory.
+# ARP/ICMP handler simulation (plan steps 1-4) and its ARP resolver
+# (resolve plan step 3). Run from any directory.
 #
 # First the checker self-tests: a stub run where every positive case must
 # fail and every negative case pass, and three injected faults (flipped
@@ -34,18 +35,21 @@ xvlog -sv -d ASSERT_SIM -i "${SCRIPT_DIR}" \
   "${SCRIPT_DIR}/inet_csum.v" \
   "${SCRIPT_DIR}/arp_icmp_handler_rx.v" \
   "${SCRIPT_DIR}/arp_icmp_handler_tx.v" \
+  "${SCRIPT_DIR}/arp_icmp_handler_arp.v" \
+  "${SCRIPT_DIR}/arp_icmp_handler_txmux.v" \
   "${SCRIPT_DIR}/arp_icmp_handler_regs.v" \
   "${SCRIPT_DIR}/arp_icmp_handler.v" \
-  "${SCRIPT_DIR}/arp_icmp_handler_tb.sv"
+  "${SCRIPT_DIR}/arp_icmp_handler_tb.sv" \
+  "${SCRIPT_DIR}/arp_icmp_handler_arp_tb.sv"
 
-run() {   # run <name> <marker> <generics...>
+run() {   # run <name> <marker> <generics...>  (TOP selects the testbench)
   local name="$1" marker="$2"; shift 2
   local gens=()
   for g in "$@"; do gens+=(-generic_top "$g"); done
-  xelab -debug typical arp_icmp_handler_tb glbl "${gens[@]}" -s "snap_${name}" \
+  xelab -debug typical "${TOP:-arp_icmp_handler_tb}" glbl "${gens[@]}" -s "snap_${name}" \
     > "${WORK}/${name}.elab.log" 2>&1 || { cat "${WORK}/${name}.elab.log"; exit 1; }
   xsim "snap_${name}" -runall > "${WORK}/${name}.log" 2>&1 || true
-  grep -E '^(TB_SUMMARY|TB_COUNTERS|FAIL|ARP_ICMP_HANDLER)' "${WORK}/${name}.log" | sed "s/^/[${name}] /"
+  grep -E '^(TB_SUMMARY|TB_COUNTERS|FAIL|ARP_ICMP_HANDLER|ARP_RESOLVER)' "${WORK}/${name}.log" | sed "s/^/[${name}] /"
   check_sim_log "${WORK}/${name}.log" "${marker}"
 }
 
@@ -59,3 +63,9 @@ for seed in ${SEEDS:-}; do
     RX_GAP_PCT=$(( seed % 30 )) TX_READY_PCT=$(( 30 + seed % 70 ))
 done
 run tx_fast  '^ARP_ICMP_HANDLER_PASS$' MODE=0 SEED=2 RX_PPM=-100 TX_PPM=100 RX_GAP_PCT=0 TX_READY_PCT=100
+
+# Resolver (arp_icmp_handler_arp_tb): self-test, injected fault, real runs.
+TOP=arp_icmp_handler_arp_tb run res_stub   '^ARP_RESOLVER_TB_SELFTEST_PASS$' MODE=1
+TOP=arp_icmp_handler_arp_tb run res_inj    '^ARP_RESOLVER_TB_INJECT_DETECTED$' MODE=2
+TOP=arp_icmp_handler_arp_tb run res_ready  '^ARP_RESOLVER_PASS$' MODE=0 SEED=1 TX_READY_PCT=100
+TOP=arp_icmp_handler_arp_tb run res_stall  '^ARP_RESOLVER_PASS$' MODE=0 SEED=2 TX_READY_PCT=60

@@ -4,22 +4,36 @@
 // arp_icmp_handler_regs: AXI4-Lite registers of the ARP/ICMP handler.
 //
 //   0x00 CTRL          RW  bit 0 answer ARP, bit 1 answer ICMP echo  (0x3)
-//   0x04 MAC_LSB       RW  MAC bytes 2-5                       (0x2B3C4D5E)
-//   0x08 MAC_MSB       RW  MAC bytes 0-1 in bits 15:0          (0x0000001A)
-//   0x0C IP_ADDR       RW  IPv4 address, first byte in 31:24   (0xC0A80463)
+//   0x04 MAC_LSB       RO  MAC bytes 2-5 (MAC_ADDR, fixed at build time)
+//   0x08 MAC_MSB       RO  MAC bytes 0-1 in bits 15:0
+//   0x0C IP_ADDR       RW  interface IPv4 address, first byte in 31:24
+//                          (DEFAULT_IP)
 //   0x10 ARP_REPLIES   RO  ARP replies committed
 //   0x14 ICMP_REPLIES  RO  echo replies committed
 //   0x18 DROPPED       RO  requests not answered (busy or too long)
-// Byte 0 of the MAC is the first byte on the wire, as in adc_to_udp_stream.
+//   0x1C DST_IP        RW  destination IPv4 address (DEFAULT_DST_IP)
+//   0x20 DST_MAC_LSB   RO  resolved destination MAC bytes 2-5
+//   0x24 DST_MAC_MSB   RO  resolved destination MAC bytes 0-1 in bits 15:0
+//   0x28 ARP_STATUS    RO  bit 0 resolved, bit 1 stale, bit 2 reply awaited,
+//                          bits 15:8 consecutive unanswered requests
+//                          while resolved, bits 31:16 seconds
+//                          since the last accepted reply (both saturating)
+//   0x2C ARP_REQUESTS  RO  ARP requests sent
+//   0x30 ARP_RESOLVES  RO  ARP replies accepted from DST_IP
+// Byte 0 of a MAC is the first byte on the wire.
 //
-// The configuration reaches the RX clock through an xpm_cdc_handshake that
-// is resent continuously, so the RX side also recovers its settings after
-// its own reset. The counters count in the RX clock and are read through
-// xpm_cdc_gray (they change by at most one per RX clock).
+// Configuration crossings (xpm_cdc_handshake, resent continuously, so each
+// side also recovers its settings after its own reset):
+//   to the RX clock: CTRL and IP_ADDR (accept rules, reply fields)
+//   to the TX clock: IP_ADDR and DST_IP together (the resolver)
+// Status crossings: the resolved MAC and ARP_STATUS by a handshake from the
+// TX clock, resent continuously; counters through xpm_cdc_gray (each
+// changes by at most one per source clock).
 module arp_icmp_handler_regs #(
-    parameter integer C_S00_AXI_ADDR_WIDTH = 5,
-    parameter [47:0]  DEFAULT_MAC = 48'h001A_2B3C_4D5E,
-    parameter [31:0]  DEFAULT_IP = 32'hC0A8_0463
+    parameter integer C_S00_AXI_ADDR_WIDTH = 6,
+    parameter [47:0]  MAC_ADDR = 48'h024D_4550_0001,
+    parameter [31:0]  DEFAULT_IP = 32'hC0A8_0463,
+    parameter [31:0]  DEFAULT_DST_IP = 32'hC0A8_0401
 ) (
     input  wire                            s00_axi_aclk,
     input  wire                            s00_axi_aresetn,
@@ -46,25 +60,38 @@ module arp_icmp_handler_regs #(
     input  wire                            rx_rst,
     output reg                             cfg_arp_en,
     output reg                             cfg_icmp_en,
-    output reg  [47:0]                     cfg_mac,
     output reg  [31:0]                     cfg_ip,
     input  wire [31:0]                     cnt_arp,
     input  wire [31:0]                     cnt_icmp,
-    input  wire [31:0]                     cnt_drop
+    input  wire [31:0]                     cnt_drop,
+
+    // TX clock domain
+    input  wire                            tx_clk,
+    input  wire                            tx_rst,
+    output wire                            tx_cfg_valid,   // one-cycle pulse
+    output wire [31:0]                     tx_cfg_ip,
+    output wire [31:0]                     tx_cfg_dst_ip,
+    input  wire [47:0]                     st_dst_mac,
+    input  wire [31:0]                     st_status,
+    input  wire [31:0]                     cnt_req,
+    input  wire [31:0]                     cnt_res
 );
-    localparam [4:0] REG_CTRL = 5'h00, REG_MAC_LSB = 5'h04, REG_MAC_MSB = 5'h08,
-                     REG_IP = 5'h0C, REG_ARP = 5'h10, REG_ICMP = 5'h14,
-                     REG_DROP = 5'h18;
+    localparam [5:0] REG_CTRL = 6'h00, REG_MAC_LSB = 6'h04, REG_MAC_MSB = 6'h08,
+                     REG_IP = 6'h0C, REG_ARP = 6'h10, REG_ICMP = 6'h14,
+                     REG_DROP = 6'h18, REG_DST_IP = 6'h1C, REG_DMAC_LSB = 6'h20,
+                     REG_DMAC_MSB = 6'h24, REG_STATUS = 6'h28, REG_REQ = 6'h2C,
+                     REG_RES = 6'h30;
 
     assign s00_axi_bresp = 2'b00;
     assign s00_axi_rresp = 2'b00;
 
     reg [1:0]  ctrl;
-    reg [31:0] mac_lsb;
-    reg [15:0] mac_msb;
     reg [31:0] ip_addr;
+    reg [31:0] dst_ip;
 
-    wire [31:0] arp_axi, icmp_axi, drop_axi;
+    wire [31:0] arp_axi, icmp_axi, drop_axi, req_axi, res_axi;
+    wire [47:0] dmac_axi;
+    wire [31:0] status_axi;
 
     function [31:0] apply_strb(input [31:0] old, input [31:0] wd, input [3:0] st);
         integer b;
@@ -74,8 +101,8 @@ module arp_icmp_handler_regs #(
         end
     endfunction
 
-    wire [4:0] waddr = {s00_axi_awaddr[4:2], 2'b00};
-    wire [4:0] raddr = {s00_axi_araddr[4:2], 2'b00};
+    wire [5:0] waddr = {s00_axi_awaddr[5:2], 2'b00};
+    wire [5:0] raddr = {s00_axi_araddr[5:2], 2'b00};
     wire       wr = s00_axi_awready && s00_axi_awvalid && s00_axi_wready && s00_axi_wvalid;
 
     // Write channel: accept address and data together, then respond.
@@ -85,9 +112,8 @@ module arp_icmp_handler_regs #(
             s00_axi_wready <= 1'b0;
             s00_axi_bvalid <= 1'b0;
             ctrl <= 2'b11;
-            mac_lsb <= DEFAULT_MAC[31:0];
-            mac_msb <= DEFAULT_MAC[47:32];
             ip_addr <= DEFAULT_IP;
+            dst_ip <= DEFAULT_DST_IP;
         end else begin
             if (s00_axi_awready) begin
                 s00_axi_awready <= 1'b0;
@@ -99,11 +125,10 @@ module arp_icmp_handler_regs #(
             if (wr) begin
                 s00_axi_bvalid <= 1'b1;
                 case (waddr)
-                    REG_CTRL:    ctrl <= apply_strb({30'd0, ctrl}, s00_axi_wdata, s00_axi_wstrb) & 32'h3;
-                    REG_MAC_LSB: mac_lsb <= apply_strb(mac_lsb, s00_axi_wdata, s00_axi_wstrb);
-                    REG_MAC_MSB: mac_msb <= apply_strb({16'd0, mac_msb}, s00_axi_wdata, s00_axi_wstrb) & 32'hFFFF;
-                    REG_IP:      ip_addr <= apply_strb(ip_addr, s00_axi_wdata, s00_axi_wstrb);
-                    default: ;
+                    REG_CTRL:   ctrl <= apply_strb({30'd0, ctrl}, s00_axi_wdata, s00_axi_wstrb) & 32'h3;
+                    REG_IP:     ip_addr <= apply_strb(ip_addr, s00_axi_wdata, s00_axi_wstrb);
+                    REG_DST_IP: dst_ip <= apply_strb(dst_ip, s00_axi_wdata, s00_axi_wstrb);
+                    default: ;     // read-only and unused offsets ignore writes
                 endcase
             end else if (s00_axi_bvalid && s00_axi_bready) begin
                 s00_axi_bvalid <= 1'b0;
@@ -126,14 +151,20 @@ module arp_icmp_handler_regs #(
             if (s00_axi_arready && s00_axi_arvalid) begin
                 s00_axi_rvalid <= 1'b1;
                 case (raddr)
-                    REG_CTRL:    s00_axi_rdata <= {30'd0, ctrl};
-                    REG_MAC_LSB: s00_axi_rdata <= mac_lsb;
-                    REG_MAC_MSB: s00_axi_rdata <= {16'd0, mac_msb};
-                    REG_IP:      s00_axi_rdata <= ip_addr;
-                    REG_ARP:     s00_axi_rdata <= arp_axi;
-                    REG_ICMP:    s00_axi_rdata <= icmp_axi;
-                    REG_DROP:    s00_axi_rdata <= drop_axi;
-                    default:     s00_axi_rdata <= 32'd0;
+                    REG_CTRL:     s00_axi_rdata <= {30'd0, ctrl};
+                    REG_MAC_LSB:  s00_axi_rdata <= MAC_ADDR[31:0];
+                    REG_MAC_MSB:  s00_axi_rdata <= {16'd0, MAC_ADDR[47:32]};
+                    REG_IP:       s00_axi_rdata <= ip_addr;
+                    REG_ARP:      s00_axi_rdata <= arp_axi;
+                    REG_ICMP:     s00_axi_rdata <= icmp_axi;
+                    REG_DROP:     s00_axi_rdata <= drop_axi;
+                    REG_DST_IP:   s00_axi_rdata <= dst_ip;
+                    REG_DMAC_LSB: s00_axi_rdata <= dmac_axi[31:0];
+                    REG_DMAC_MSB: s00_axi_rdata <= {16'd0, dmac_axi[47:32]};
+                    REG_STATUS:   s00_axi_rdata <= status_axi;
+                    REG_REQ:      s00_axi_rdata <= req_axi;
+                    REG_RES:      s00_axi_rdata <= res_axi;
+                    default:      s00_axi_rdata <= 32'd0;
                 endcase
             end else if (s00_axi_rvalid && s00_axi_rready) begin
                 s00_axi_rvalid <= 1'b0;
@@ -144,7 +175,7 @@ module arp_icmp_handler_regs #(
     // ------------------------------------------------------------------
     // Configuration to the RX clock, resent continuously.
     // ------------------------------------------------------------------
-    localparam integer CFG_W = 2 + 48 + 32;
+    localparam integer CFG_W = 2 + 32;
     reg              cfg_send;
     reg  [CFG_W-1:0] cfg_src;
     wire             cfg_rcv;
@@ -156,7 +187,7 @@ module arp_icmp_handler_regs #(
             cfg_send <= 1'b0;
             cfg_src <= {CFG_W{1'b0}};
         end else if (!cfg_send && !cfg_rcv) begin
-            cfg_src <= {ctrl, mac_msb, mac_lsb, ip_addr};
+            cfg_src <= {ctrl, ip_addr};
             cfg_send <= 1'b1;
         end else if (cfg_send && cfg_rcv) begin
             cfg_send <= 1'b0;
@@ -185,12 +216,99 @@ module arp_icmp_handler_regs #(
         if (rx_rst) begin
             cfg_arp_en <= 1'b1;
             cfg_icmp_en <= 1'b1;
-            cfg_mac <= DEFAULT_MAC;
             cfg_ip <= DEFAULT_IP;
         end else if (cfg_req) begin
-            {cfg_icmp_en, cfg_arp_en, cfg_mac, cfg_ip} <= cfg_out;
+            {cfg_icmp_en, cfg_arp_en, cfg_ip} <= cfg_out;
         end
     end
+
+    // ------------------------------------------------------------------
+    // Addresses to the TX clock (both IPs in one transfer), resent
+    // continuously. The resolver acts only when they differ from its own.
+    // ------------------------------------------------------------------
+    reg         tcfg_send;
+    reg  [63:0] tcfg_src;
+    wire        tcfg_rcv;
+
+    always @(posedge s00_axi_aclk) begin
+        if (!s00_axi_aresetn) begin
+            tcfg_send <= 1'b0;
+            tcfg_src <= 64'd0;
+        end else if (!tcfg_send && !tcfg_rcv) begin
+            tcfg_src <= {ip_addr, dst_ip};
+            tcfg_send <= 1'b1;
+        end else if (tcfg_send && tcfg_rcv) begin
+            tcfg_send <= 1'b0;
+        end
+    end
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(64)
+    ) u_tcfg_cdc (
+        .src_clk(s00_axi_aclk),
+        .src_in(tcfg_src),
+        .src_send(tcfg_send),
+        .src_rcv(tcfg_rcv),
+        .dest_clk(tx_clk),
+        .dest_req(tx_cfg_valid),
+        .dest_ack(1'b0),
+        .dest_out({tx_cfg_ip, tx_cfg_dst_ip})
+    );
+
+    // ------------------------------------------------------------------
+    // Resolver status to the AXI clock, resent continuously.
+    // ------------------------------------------------------------------
+    localparam integer ST_W = 48 + 32;
+    reg             st_send;
+    reg  [ST_W-1:0] st_src;
+    wire            st_rcv;
+    wire            st_req;
+    wire [ST_W-1:0] st_out;
+    reg  [ST_W-1:0] st_axi;
+
+    always @(posedge tx_clk) begin
+        if (tx_rst) begin
+            st_send <= 1'b0;
+            st_src <= {ST_W{1'b0}};
+        end else if (!st_send && !st_rcv) begin
+            st_src <= {st_dst_mac, st_status};
+            st_send <= 1'b1;
+        end else if (st_send && st_rcv) begin
+            st_send <= 1'b0;
+        end
+    end
+
+    xpm_cdc_handshake #(
+        .DEST_EXT_HSK(0),
+        .DEST_SYNC_FF(4),
+        .INIT_SYNC_FF(0),
+        .SIM_ASSERT_CHK(0),
+        .SRC_SYNC_FF(4),
+        .WIDTH(ST_W)
+    ) u_st_cdc (
+        .src_clk(tx_clk),
+        .src_in(st_src),
+        .src_send(st_send),
+        .src_rcv(st_rcv),
+        .dest_clk(s00_axi_aclk),
+        .dest_req(st_req),
+        .dest_ack(1'b0),
+        .dest_out(st_out)
+    );
+
+    always @(posedge s00_axi_aclk) begin
+        if (!s00_axi_aresetn)
+            st_axi <= {ST_W{1'b0}};
+        else if (st_req)
+            st_axi <= st_out;
+    end
+    assign dmac_axi = st_axi[ST_W-1 -: 48];
+    assign status_axi = st_axi[31:0];
 
     // ------------------------------------------------------------------
     // Counters to the AXI clock.
@@ -215,6 +333,20 @@ module arp_icmp_handler_regs #(
     ) u_cnt_drop_cdc (
         .src_clk(rx_clk), .src_in_bin(cnt_drop),
         .dest_clk(s00_axi_aclk), .dest_out_bin(drop_axi)
+    );
+    xpm_cdc_gray #(
+        .DEST_SYNC_FF(4), .INIT_SYNC_FF(0), .REG_OUTPUT(1),
+        .SIM_ASSERT_CHK(0), .SIM_LOSSLESS_GRAY_CHK(0), .WIDTH(32)
+    ) u_cnt_req_cdc (
+        .src_clk(tx_clk), .src_in_bin(cnt_req),
+        .dest_clk(s00_axi_aclk), .dest_out_bin(req_axi)
+    );
+    xpm_cdc_gray #(
+        .DEST_SYNC_FF(4), .INIT_SYNC_FF(0), .REG_OUTPUT(1),
+        .SIM_ASSERT_CHK(0), .SIM_LOSSLESS_GRAY_CHK(0), .WIDTH(32)
+    ) u_cnt_res_cdc (
+        .src_clk(tx_clk), .src_in_bin(cnt_res),
+        .dest_clk(s00_axi_aclk), .dest_out_bin(res_axi)
     );
 endmodule
 

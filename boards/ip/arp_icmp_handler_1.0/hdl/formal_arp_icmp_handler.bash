@@ -31,15 +31,17 @@ mkdir -p "${WORK}"
 
 # group: sby file and its proof, self-test and cover tasks
 declare -A SBY=( [f1]=inet_csum.sby [f2]=inet_csum.sby
-                 [f3]=arp_icmp_handler.sby [f4]=arp_icmp_handler.sby )
+                 [f3]=arp_icmp_handler.sby [f4]=arp_icmp_handler.sby
+                 [f5]=arp_icmp_handler.sby )
 declare -A TASKS=( [f1]="f1:PASS f1_selftest:FAIL f1c:PASS"
                    [f2]="f2:PASS f2_selftest:FAIL f2c:PASS"
                    [f3]="f3:PASS f3_selftest:FAIL f3c:PASS"
-                   [f4]="f4:PASS f4_selftest:FAIL f4c:PASS" )
+                   [f4]="f4:PASS f4_selftest:FAIL f4c:PASS"
+                   [f5]="f5:PASS f5_selftest:FAIL f5c:PASS" )
 
 GROUPS_TO_RUN=("$@")
 if [[ ${#GROUPS_TO_RUN[@]} -eq 0 ]]; then
-  GROUPS_TO_RUN=(f1 f2 f3 f4)
+  GROUPS_TO_RUN=(f1 f2 f3 f4 f5)
 fi
 
 echo "GATE COMMAND: ${SCRIPT_DIR}/formal_arp_icmp_handler.bash ${GROUPS_TO_RUN[*]}" | tee "${LOG}"

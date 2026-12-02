@@ -20,17 +20,26 @@
 // A frame that starts while a reply is pending (busy) is not written to the
 // RAM; if it would have been answered it is counted as dropped.
 //
+// ARP replies to this interface (for the resolver, on the TX side):
+//   Ethernet dst = our MAC; type 0x0806; htype 1; ptype 0x0800; hlen 6;
+//   plen 4; opcode 2; target MAC = our MAC; target IP = our IP; plus the
+//   checks for all frames. The sender's MAC and IP and the target IP go to
+//   the TX side through a second 4-phase handshake (lrn_*). Replies do not
+//   use the RAM, are not affected by busy, and are not counted here; one
+//   that arrives while the previous one is still in the handshake is
+//   ignored (the resolver asks again).
+//
 // Byte i of the frame is word i/8, lane i%8 (tdata[8*lane +: 8]).
 module arp_icmp_handler_rx #(
     parameter integer ADDR_W = 8,                 // RAM depth 2**ADDR_W words
-    parameter integer HS_W = ADDR_W + 186         // handoff payload width
+    parameter integer HS_W = ADDR_W + 186,        // handoff payload width
+    parameter [47:0]  MAC_ADDR = 48'h024D_4550_0001
 ) (
     input  wire              clk,
     input  wire              rst,                 // synchronous, active high
 
     input  wire              cfg_arp_en,
     input  wire              cfg_icmp_en,
-    input  wire [47:0]       cfg_mac,
     input  wire [31:0]       cfg_ip,
 
     input  wire              s_tvalid,
@@ -46,6 +55,10 @@ module arp_icmp_handler_rx #(
     output reg               hs_send,
     input  wire              hs_rcv,
     output reg  [HS_W-1:0]   hs_data,
+
+    output reg               lrn_send,            // ARP reply to the resolver
+    input  wire              lrn_rcv,
+    output reg  [111:0]      lrn_data,            // {sha, spa, tpa}
 
     output reg  [31:0]       cnt_arp,
     output reg  [31:0]       cnt_icmp,
@@ -146,18 +159,26 @@ module arp_icmp_handler_rx #(
     wire [47:0] eth_src = {hdr[48 +: 8], hdr[56 +: 8], hdr[64 +: 8], hdr[72 +: 8], hdr[80 +: 8], hdr[88 +: 8]};
     wire [15:0] eth_type = {hdr[96 +: 8], hdr[104 +: 8]};
     wire        dst_bcast = eth_dst == 48'hFFFF_FFFF_FFFF;
+    wire [47:0] cfg_mac = MAC_ADDR;
     wire        dst_ours = eth_dst == cfg_mac;
 
     wire [47:0] arp_sha = {hdr[176 +: 8], hdr[184 +: 8], hdr[192 +: 8], hdr[200 +: 8], hdr[208 +: 8], hdr[216 +: 8]};
     wire [31:0] arp_spa = {hdr[224 +: 8], hdr[232 +: 8], hdr[240 +: 8], hdr[248 +: 8]};
+    wire [47:0] arp_tha = {hdr[256 +: 8], hdr[264 +: 8], hdr[272 +: 8], hdr[280 +: 8], hdr[288 +: 8], hdr[296 +: 8]};
     wire [31:0] arp_tpa = {hdr[304 +: 8], hdr[312 +: 8], hdr[320 +: 8], hdr[328 +: 8]};
+    wire arp_hdr_ok = eth_type == 16'h0806
+                      && {hdr[112 +: 8], hdr[120 +: 8]} == 16'h0001
+                      && {hdr[128 +: 8], hdr[136 +: 8]} == 16'h0800
+                      && hdr[144 +: 8] == 8'd6 && hdr[152 +: 8] == 8'd4;
     wire arp_ok = (dst_bcast || dst_ours)
-                  && eth_type == 16'h0806
-                  && {hdr[112 +: 8], hdr[120 +: 8]} == 16'h0001
-                  && {hdr[128 +: 8], hdr[136 +: 8]} == 16'h0800
-                  && hdr[144 +: 8] == 8'd6 && hdr[152 +: 8] == 8'd4
+                  && arp_hdr_ok
                   && {hdr[160 +: 8], hdr[168 +: 8]} == 16'h0001
                   && arp_tpa == cfg_ip;
+    wire arp_reply_ok = dst_ours
+                        && arp_hdr_ok
+                        && {hdr[160 +: 8], hdr[168 +: 8]} == 16'h0002
+                        && arp_tha == cfg_mac
+                        && arp_tpa == cfg_ip;
 
     wire [15:0] ip_total = {hdr[128 +: 8], hdr[136 +: 8]};
     wire [31:0] ip_src = {hdr[208 +: 8], hdr[216 +: 8], hdr[224 +: 8], hdr[232 +: 8]};
@@ -181,6 +202,8 @@ module arp_icmp_handler_rx #(
     wire commit_icmp = want_icmp && !want_arp && !blocked_now && fits;
     wire commit = commit_arp || commit_icmp;
     wire drop = (want_arp || want_icmp) && !commit;
+    wire learn = end_good && arp_reply_ok;
+    wire learn_take = learn && !lrn_send && !lrn_rcv;
 
     wire [15:0] icmp_csum_new;
     inet_csum_update u_icmp_csum (
@@ -221,6 +244,18 @@ module arp_icmp_handler_rx #(
         end
     end
 
+    always @(posedge clk) begin
+        if (rst) begin
+            lrn_send <= 1'b0;
+            lrn_data <= 112'd0;
+        end else if (learn_take) begin
+            lrn_send <= 1'b1;
+            lrn_data <= {arp_sha, arp_spa, arp_tpa};
+        end else if (lrn_send && lrn_rcv) begin
+            lrn_send <= 1'b0;
+        end
+    end
+
 `ifdef FORMAL
 `define ARP_ICMP_PROPS
 `endif
@@ -234,13 +269,15 @@ module arp_icmp_handler_rx #(
     // guarantees the TX side assumes.
     // ------------------------------------------------------------------
     reg        f_past = 1'b0;
-    reg        f_past_rst, f_past_send, f_past_rcv;
+    reg        f_past_rst, f_past_send, f_past_rcv, f_past_lsend, f_past_lrcv;
     reg [31:0] f_past_arp, f_past_icmp, f_past_drop;
     always @(posedge clk) begin
         f_past <= 1'b1;
         f_past_rst <= rst;
         f_past_send <= hs_send;
         f_past_rcv <= hs_rcv;
+        f_past_lsend <= lrn_send;
+        f_past_lrcv <= lrn_rcv;
         f_past_arp <= cnt_arp;
         f_past_icmp <= cnt_icmp;
         f_past_drop <= cnt_drop;
@@ -263,6 +300,8 @@ module arp_icmp_handler_rx #(
             // send is low.
             if (hs_rcv && !f_past_rcv) `ASSUME("hs_rcv_rise", f_past_send);
             if (!hs_rcv && f_past_rcv) `ASSUME("hs_rcv_fall", !f_past_send);
+            if (lrn_rcv && !f_past_lrcv) `ASSUME("lrn_rcv_rise", f_past_lsend);
+            if (!lrn_rcv && f_past_lrcv) `ASSUME("lrn_rcv_fall", !f_past_lsend);
         end
         // Induction helper: a frame that started while idle stays idle
         // until its tlast (only a commit makes the handler busy).
@@ -289,6 +328,11 @@ module arp_icmp_handler_rx #(
         `COVER("C_arp_commit", commit_arp);
         `COVER("C_icmp_commit", commit_icmp);
         `COVER("C_drop_busy", drop && busy);
+        `COVER("C_learn", learn_take);
+        // A12: a learned reply is a good, complete ARP reply to us.
+        if (learn_take) `ASSERT("A12", !s_tuser && nbytes >= 60 && arp_reply_ok);
+        // A12b: an ARP reply never commits an answer.
+        if (learn) `ASSERT("A12b", !commit);
         end
     end
 

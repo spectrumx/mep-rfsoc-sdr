@@ -150,6 +150,25 @@ def add_hardware_arguments(parser):
         help="Start TX after startup configuration is complete",
     )
     parser.add_argument(
+        "--src-ip",
+        type=str,
+        default=None,
+        help="10G interface IPv4 address (default: the bitstream's build-time value)",
+    )
+    parser.add_argument(
+        "--dst-ip",
+        type=str,
+        default=None,
+        help="Destination IPv4 address for the UDP streams, on the interface's "
+        "subnet (default: the bitstream's build-time value)",
+    )
+    parser.add_argument(
+        "--arp-timeout",
+        type=float,
+        default=3.0,
+        help="Seconds a capture start waits for the destination to answer ARP",
+    )
+    parser.add_argument(
         "--log-level",
         "-l",
         type=str,

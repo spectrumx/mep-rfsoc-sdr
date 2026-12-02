@@ -118,6 +118,11 @@ module adc_to_udp_stream_v1_0_tb;
         .m00_axis_tlast(m00_axis_tlast),
         .m00_axis_tready(m00_axis_tready),
 
+        .src_mac(48'h024D_4550_0001),
+        .src_ip(32'hC0A8_0463),
+        .dst_ip(32'hC0A8_0401),
+        .dst_mac(48'h0C42_A1B2_C3D4),
+        .dst_valid(1'b1),
         .pps_comp(pps_comp)
     );
 

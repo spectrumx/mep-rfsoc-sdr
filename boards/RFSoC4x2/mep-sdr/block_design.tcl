@@ -2179,10 +2179,21 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   # their original proc_sys_reset nets.
   set pps_sync_ctrl_0 [ create_bd_cell -type ip -vlnv user.org:user:pps_sync_ctrl:1.0 pps_sync_ctrl_0 ]
 
-  # ARP/ICMP handler. Receives the MAC's RX stream (rx_clk_out_0) and answers
-  # ARP requests and ICMP echo requests for the interface IP; replies go to
-  # the switch's fifth input (tx_clk_out_0). The data streams are unchanged.
+  # ARP/ICMP handler: the addresses of the 10G interface. Receives the MAC's
+  # RX stream (core 1, rx_clk_out_1), answers ARP requests and ICMP echo
+  # requests for the interface IP, resolves the destination's MAC by ARP, and
+  # drives the interface and destination addresses to the four streams on
+  # tx_clk_out_0. Its replies and ARP requests go to the switch's fifth input.
+  # The MAC is fixed here; both IPs are registers whose reset values are set
+  # here. All three come from eth_addr.tcl (make variables ETH_MAC, ETH_IP,
+  # ETH_DST_IP).
+  source [file join $script_folder eth_addr.tcl]
   set arp_icmp_handler_0 [ create_bd_cell -type ip -vlnv user.org:user:arp_icmp_handler:1.0 arp_icmp_handler_0 ]
+  set_property -dict [ list \
+   CONFIG.MAC_ADDR "0x[string toupper [dict get $eth_addr_values mac_hex]]" \
+   CONFIG.DEFAULT_IP "0x[string toupper [dict get $eth_addr_values ip_hex]]" \
+   CONFIG.DEFAULT_DST_IP "0x[string toupper [dict get $eth_addr_values dst_ip_hex]]" \
+ ] $arp_icmp_handler_0
 
   # DAC0 stream clock domain reset controller
   # This reset domain follows rfdc/clk_dac0 and drives the RFDC DAC input stream path.
@@ -2276,6 +2287,13 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   
   # Ethernet clock connections
   connect_bd_net -net cmac_gt_rxusrclk2 [get_bd_pins xxv_ethernet_0/rx_clk_out_0] [get_bd_pins xxv_ethernet_0/rx_core_clk_0]
+  # Stream addresses: defined once in the handler, on tx_clk_out_0 (the
+  # streams' m00_axis_aclk).
+  foreach port {src_mac src_ip dst_ip dst_mac dst_valid} {
+    connect_bd_net -net arp_icmp_handler_0_${port} [get_bd_pins arp_icmp_handler_0/${port}] \
+      [get_bd_pins adc_to_udp_stream_A/${port}] [get_bd_pins adc_to_udp_stream_B/${port}] \
+      [get_bd_pins adc_to_udp_stream_C/${port}] [get_bd_pins adc_to_udp_stream_D/${port}]
+  }
   connect_bd_net -net xxv_ethernet_0_rx_clk_out_1 [get_bd_pins xxv_ethernet_0/rx_clk_out_1] [get_bd_pins xxv_ethernet_0/rx_core_clk_1] [get_bd_pins arp_icmp_handler_0/rx_aclk]
   connect_bd_net -net xxv_ethernet_0_user_rx_reset_1 [get_bd_pins xxv_ethernet_0/user_rx_reset_1] [get_bd_pins arp_icmp_handler_0/rx_reset]
   
