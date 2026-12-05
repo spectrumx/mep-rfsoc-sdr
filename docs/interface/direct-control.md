@@ -20,7 +20,7 @@ broadcast address). The interface and destination IPs are the `src_ip` and
 `dst_ip` settings in the TUI configuration menu and in the agent protocol's
 `config.get` / `config.set`; they can be changed only while RX is inactive.
 The TUI overview shows the addresses and the ARP state on its `10G:` line.
-See `docs/start_capture_icd.md` for the field list.
+See [the ICD](start_capture_icd.md) for the field list.
 
 ## Human control
 

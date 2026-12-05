@@ -1,8 +1,8 @@
 # decim4_iq — 4x I/Q decimator after the RFDC
 
 One instance per ADC channel, between the RFDC's I and Q master ports and the
-channel's `axis_combiner` (plan `.cache/rfdc-4096msps-decim4-plan.md`,
-sections 4–5).
+channel's `axis_combiner`. Design: `docs/design/decim4_filter.md`; test
+results: `docs/testing/decim4_filter_tests.md`.
 
 - **Filtered mode** (`mode_filtered` = 1): the RFDC runs at 4096 MSPS with
   16x decimation and delivers 8 samples per 32 MHz clock on I and on Q. Each

@@ -2,7 +2,18 @@
 
 Changes worth making that no current plan requires. Each entry gives the
 current design, the proposal, what it gains, what it costs, and how to check
-it. Bugs belong in [known_bugs.md](known_bugs.md), not here.
+it. Bugs belong in [known bugs](known_bugs.md), not here.
+
+## Summary
+
+The proposals are listed from highest to lowest priority. High priority
+means the change fixes or prevents a real limitation; medium means it
+gives a clear gain at moderate cost; low means the current design works
+and the change is a simplification to make when convenient.
+
+| Feature | Priority | Summary |
+|---|---|---|
+| [RF-1](#rf-1-one-10g-mac-core-with-a-two-channel-transceiver) | Low | Replace the two 10G MAC cores with one core and a two-channel transceiver: fewer cores and register blocks, at the cost of a hand-built transceiver wrapper. |
 
 ## RF-1: one 10G MAC core with a two-channel transceiver
 
@@ -11,6 +22,7 @@ it. Bugs belong in [known_bugs.md](known_bugs.md), not here.
 | Area | `xxv_ethernet_0` in `boards/RFSoC4x2/mep-sdr/block_design.tcl` |
 | Gain | one MAC/PCS core, one AXI register block and one statistics block fewer |
 | Cost | a hand-built transceiver wrapper with its own reset and clocking |
+| Priority | low |
 | Status | proposed; the two-core design works on hardware and stays for now |
 
 ### Current design

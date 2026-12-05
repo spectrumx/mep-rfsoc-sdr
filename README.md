@@ -70,11 +70,11 @@ The streams go to the destination host's own MAC, which the FPGA finds by
 ARP; nothing is sent until the destination answers, and nothing is ever sent
 to the broadcast address. The capture host must own the destination IP on
 its 10G interface. Both IPs can also be changed over MQTT (`set src_ip`,
-`set dst_ip`); see [the ICD](docs/start_capture_icd.md).
+`set dst_ip`); see [the ICD](docs/interface/start_capture_icd.md).
 
 For direct control on the Zynq without MQTT, including the interactive TUI,
 IPython handoff, NDJSON agent protocol, and JSON batch plans, see
-[Direct RFSoC Control](docs/direct-control.md).
+[Direct RFSoC Control](docs/interface/direct-control.md).
 
 ## Vivado build guide
 
