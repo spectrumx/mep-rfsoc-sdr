@@ -36,18 +36,21 @@ Commands are published to `rfsoc/command` as JSON objects with two fields:
 |---|---|---|
 | `reset` | — | Reset all active channels, stopping capture and setting `state_RX` to `inactive`. Leaves the PPS sync controller as configured. |
 | `capture` | — | Immediately start capture on all active channels with sample index reset to zero. Puts the PPS sync controller in bypass first. |
-| `capture_next_pps` | — | Legacy: arm capture to start on the next PPS edge using the stream's next-PPS gate. Sample index is set to `floor((epoch_s + 1) * f_s)`. Puts the PPS sync controller in bypass first. |
-| `capture_synced_pps` | — | Synchronized: start capture on the next PPS edge with the PPS sync controller releasing both RFDC tiles on that edge (no legacy gate). Same timing and sample index as `capture_next_pps`. Requires a bitstream with `pps_sync_ctrl_0`. |
+| `capture_next_pps` | — | Legacy: arm capture to start on the next PPS edge using the stream's next-PPS gate. Sample index is set to `(epoch_s + 1) * f_s + 2 * L` (see "Sample labels" below). Puts the PPS sync controller in bypass first. |
+| `capture_synced_pps` | — | Synchronized: start capture on the next PPS edge with the PPS sync controller releasing both RFDC tiles on that edge (no legacy gate). Sample index as for `capture_next_pps`, with this start's latency `L`. Requires a bitstream with `pps_sync_ctrl_0`. |
 | (all three starts) | — | First wait up to `--arp-timeout` (default 3 s) for the destination to answer ARP. If it does not, nothing changes, `network.last_error` names the destination, and the status is published. |
 | `set` | `freq_metadata <freq_hz>` | Update the frequency metadata register (`FREQUENCY_IDX`) on all active channels to `round(freq_hz / 1e3)` kHz. Does not reconfigure the ADC NCO. |
 | `set` | `freq_IF <freq_mhz>` | Retune the ADC NCO on all four tile/block pairs to the RF frequency `freq_mhz` (non-negative; the NCO sign follows the Nyquist zone), update sample rate metadata, and update frequency metadata. Frequency is rounded to kHz precision. |
+| `set` | `capture_mode <filtered\|direct>` | Switch the ADC capture mode (see "Capture modes" below). Only while `state_RX` is `inactive`. Reconfigures both ADC tiles and the decimators, retunes the NCOs for the new ADC rate, and checks the read-back; on failure `state` is `error` and RX stays in reset. Bitstreams without decimators accept `direct` only. |
 | `set` | `channel <ch_list>` | Set active channels to a comma-separated list (e.g., `A,B,C,D`). Resets all channels after updating the channel set. |
 | `set` | `tx_center_freq <mhz>` | Set the TX DAC RFDC mixer/NCO center frequency on all TX channels. |
 | `set` | `tx_offset_freq <mhz>` | Set the TX function-generator baseband offset frequency. Magnitude must be less than 32 MHz. |
 | `set` | `tx_amplitude <bins>` | Set the TX waveform peak amplitude in DAC bins (0..8191). |
+| `set` | `tx_dac_rate <msps>` | TX DAC sample rate: `1024` (default) or `983.04`. Only with TX stopped. For loopback tests: at 983.04 the function generator's images (spaced 61.44 MHz) no longer land on the receive aliases (spaced 64 MHz). The TX offset limit becomes +-30.72 MHz; the offset is compensated so the tone stays where it is set. Startup option `--tx-dac-rate-mhz`. |
 | `set` | `tx_channel <ch_list>` | Set TX DAC channel(s): `A`, `B`, or `A,B`. Affects subsequent `tx_center_freq`, `tx_offset_freq`, and `tx_amplitude` commands. |
 | `set` | `dst_ip <a.b.c.d>` | Set the destination IPv4 address of the UDP streams (on the interface's subnet). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
 | `set` | `src_ip <a.b.c.d>` | Set the 10G interface's IPv4 address (stream source, ARP and ping). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
+| `clear_saturation` | — | Clear the decimators' sticky saturation flags (`decimator.saturated`). Bitstreams with decimators only. |
 | `get` | `tlm` | Request the current status telemetry to be published to `rfsoc/status`. `status`, `network`, `src_ip` and `dst_ip` do the same. |
 
 ## Status Telemetry
@@ -66,10 +69,14 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `pps_sync` | object \| null | PPS sync controller status, or `null` if the bitstream has no controller. See below. |
 | `network` | object \| null | 10G interface addresses and ARP state, or `null` if the bitstream has no `arp_icmp_handler_0`. See below. |
 | `channels` | string[] | List of currently active channel identifiers (e.g., `["A", "B"]`). |
+| `capture_mode` | string | `filtered` or `direct` (see "Capture modes"). Always `direct` on bitstreams without decimators. |
+| `adc_sample_rate_mhz` | number | ADC sample rate of the current mode: 4096 (filtered) or 1024 (direct). `f_s` is 64 MSPS in both. |
+| `decimator` | object \| null | Decimator read-back, or `null` if the bitstream has no decimators: `mode_filtered` and `saturated`, each per channel (`A`..`D`) booleans. `saturated` is sticky until `clear_saturation`. |
 | `tx_channels` | string[] | Currently active TX channel identifiers (e.g., `["A"]`). |
 | `tx_center_freq` | number \| null | TX DAC NCO center frequency in MHz, or `null` if not set. |
 | `tx_offset_freq` | number | TX function-generator baseband offset frequency in MHz. |
 | `tx_amplitude_bins` | integer | TX waveform peak amplitude in DAC bins (0..8191). |
+| `tx_dac_rate_mhz` | number | TX DAC sample rate in MSPS (1024 unless set otherwise). |
 
 ### `pps_sync` object
 
@@ -100,6 +107,46 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `arp_requests`, `arp_resolves` | integer | ARP requests sent and replies accepted. |
 | `dropped_no_dst` | object | Per channel (`A`..`D`): packets not sent because the destination was unresolved. |
 | `last_error` | string \| null | Why the last capture start was refused, or `null`. |
+
+## Capture modes
+
+Bitstreams with the `decim4_iq` decimators (`axi_gpio_decim` in the overlay)
+run the ADCs in one of two modes. Both deliver 64 MSPS I/Q, 2 samples per
+32 MHz clock, so packets and headers are the same.
+
+| | `filtered` (default) | `direct` |
+|---|---|---|
+| ADC sample rate | 4096 MSPS | 1024 MSPS |
+| Decimation | RFDC 16x, then the fabric FIR2 + FIR1a 4x | RFDC 16x |
+| Passband / alias rejection | +-25.6 MHz flat within 0.001 dB; aliases <= -89 dB (the same filters as the RFDC's own last two stages) | today's RFDC response |
+| Synced start latency `L` | 37 ADC clocks (11 + 17-beat filter flush + 9-clock pipeline) | 11 ADC clocks |
+| Use | default | captures that must start at the PPS edge with the shortest delay |
+
+After any break in the RFDC stream (capture start, retune, mode change) the
+filtered mode withholds its first 17 output beats until the filter holds only
+fresh samples, so no partial filter output is sent.
+
+The header's sample-rate fields stay `1024000000 / 16` (64 MSPS) in both modes.
+
+## Sample labels
+
+`sample_idx` of the first sample of a PPS-aligned capture counts samples from
+the PPS edge: the offset is `(epoch_s + 1) * f_s + 2 * L`, where `L` is the
+known start latency in ADC clocks for the capture mode and start type:
+
+| Start | `filtered` | `direct` |
+|---|---|---|
+| `capture_synced_pps` | 37 | 11 |
+| `capture_next_pps` (legacy gate) | 22 | 22 |
+
+For a synced start the first packet satisfies
+`sample_idx - (epoch_s + 1) * f_s == 2 * (first_sample_adc_clock - pps_adc_clock)`.
+The legacy gate jitters by one clock (21 or 22), so its labels can be 2
+samples late. Earlier software labelled the first delivered sample with the
+PPS second itself (no `2 * L`); receivers that corrected with the header clock
+fields must stop doing so. `capture` (immediate) still starts at 0. The
+converter and filter group delay (290 ns direct, 342 ns filtered) is not
+included.
 
 ## Will Message
 

@@ -218,6 +218,9 @@ def _handle_command(command, args, data):
     elif command == "tx_stop":
         stop_tx(data)
         publish_status(data, "tx_stop")
+    elif command == "clear_saturation":
+        cc.clear_decimator_saturation(data)
+        publish_status(data, "clear_saturation")
     else:
         logging.warning("Unknown command: %s", command)
 
@@ -234,6 +237,8 @@ def handle_set(args, data):
         publish_status(data, "set freq_metadata")
     elif name == "freq_IF":
         set_adc_if(value, data)
+    elif name == "capture_mode":
+        set_capture_mode(value, data)
     elif name == "channel":
         set_rx_channels(value, data)
     elif name == "tx_center_freq":
@@ -242,6 +247,9 @@ def handle_set(args, data):
         set_tx_offset_freq(value, data)
     elif name == "tx_amplitude":
         set_tx_amplitude(value, data)
+    elif name == "tx_dac_rate":
+        cc.set_tx_dac_rate(value, data)
+        publish_status(data, "set tx_dac_rate")
     elif name == "src_ip":
         cc.set_src_ip(value, data)
         publish_status(data, "set src_ip")
@@ -262,6 +270,16 @@ def set_adc_if(value, data):
         publish_status(data, "failed freq_IF retune")
         return
     publish_status(data, "set freq_IF")
+
+
+def set_capture_mode(value, data):
+    try:
+        cc.set_capture_mode(value, data)
+    except Exception:
+        logging.exception("Capture mode change to %s failed", value)
+        publish_status(data, "failed capture_mode")
+        return
+    publish_status(data, "set capture_mode")
 
 
 def set_rx_channels(value, data):

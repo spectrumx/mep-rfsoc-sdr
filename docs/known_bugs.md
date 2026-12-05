@@ -194,3 +194,47 @@ edge begins one second earlier than its label.
   `pps_sequence`) and warn or refuse a timed start if it is more than
   about 50 ms off the second.
 
+
+## KB-4: the first packet of a PPS-aligned start begins with 2 zero and 14 stale samples
+
+| | |
+|---|---|
+| Affects | `capture_synced_pps` in direct mode, and every start on the 2026-12-02 image (2-word RFDC); filtered mode: the 2 zero samples only |
+| Streams | all four |
+| Size | samples 0-1 of packet 0 are zero; samples 2-15 (7 ADC clocks) carry the right amplitude but come from another time; from sample 16 on the stream is continuous |
+| Rate | every start whose packet 0 is received |
+| Status | open; found 2026-12-04 |
+
+### Symptom
+
+A tone captured from loopback L1 fits a single continuous sinusoid from
+sample 16 of packet 0 onwards. Samples 0-1 are exactly zero; samples 2-15 have
+the tone's amplitude but not its phase. The headers do not show it.
+
+### Measurement (2026-12-04, 300 MHz loopback, 5 MHz tone)
+
+| Image | Mode | Starts with packet 0 | Zero samples | Stale samples |
+|---|---|---|---|---|
+| 2026-12-04 (decim4_iq) | direct | 6 of 6 | 0-1 | 2-15 |
+| 2026-12-04 (decim4_iq) | filtered | 5 of 6 | 0-1 | none |
+| 2026-12-02 reference | (direct only) | 6 of 10 | 0-1 | 2-15 |
+
+### Cause (partly known)
+
+- The two zeros come after the decimator (they are there in filtered mode
+  too), most likely from `adc_to_udp_stream`'s first beat of packet 0. The
+  same packet carries the stale `first_sample_adc_clock` that the test tools
+  already skip.
+- The 7 stale beats come from the RFDC read side after its AXIS reset is
+  released. In filtered mode the decimator's 17-beat flush discards them.
+
+### Impact
+
+A capture that must begin exactly at the PPS edge has 16 unusable samples
+(250 ns) in direct mode, and 2 (31 ns) in filtered mode, at the start of
+packet 0.
+
+### Workaround
+
+Discard the first 16 samples of packet 0 in direct mode, or the first 2 in
+filtered mode.

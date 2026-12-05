@@ -94,6 +94,62 @@ class SDROverlay(Overlay):
         adc_tile.blocks[block].UpdateEvent(xrfdc.EVENT_MIXER)
         adc_tile.SetupFIFO(True)
 
+    # ADC fabric FIFO interrupt status (16-bit DRP register, write 1 to
+    # clear): tile DRP base 0x16000 + tile * 0x4000, block + block * 0x400,
+    # ISR at 0x010 (rfdc v12.2 xrfdc_hw.h). Bits: user-data overflow 0x1,
+    # underflow 0x2, marginal overflow 0x4, marginal underflow 0x8. Read
+    # directly because xrfdc's Python API does not expose GetIntrStatus.
+    ADC_FIFO_ISR_MASK = 0xF
+
+    @staticmethod
+    def _adc_fifo_isr_offset(tile, block):
+        return 0x16000 + tile * 0x4000 + block * 0x400 + 0x010
+
+    def configure_adc_rate(self, tile, f_s_mhz, read_words, clk_div_code, blocks=(0, 1)):
+        """Set an ADC tile's sample rate and fabric interface, FIFO left stopped.
+
+        The capture-mode change of the 4.096 GSPS bitstream (PG269: change the
+        read words and the fabric clock divider only with the FIFO stopped):
+        FIFO off, DynamicPLLConfig to f_s, FabRdVldWords on each block, then
+        FabClkOutDiv (code k divides by 2^(k-1) after the tile's fixed /8).
+        The caller retunes the mixers and restarts the FIFO
+        (``set_adc_nco`` does both).
+        """
+        adc_tile = self.rfdc.adc_tiles[tile]
+        adc_tile.SetupFIFO(False)
+        adc_tile.DynamicPLLConfig(1, self.LMX_FREQ_MHZ, float(f_s_mhz))
+        for block in blocks:
+            adc_tile.blocks[block].FabRdVldWords = int(read_words)
+        adc_tile.FabClkOutDiv = int(clk_div_code)
+
+    def adc_rate_readback(self, tile, blocks=(0, 1)):
+        adc_tile = self.rfdc.adc_tiles[tile]
+        return {
+            "fab_clk_div_code": adc_tile.FabClkOutDiv,
+            "read_words": {block: adc_tile.blocks[block].FabRdVldWords for block in blocks},
+        }
+
+    def clear_adc_fifo_flags(self, tile, blocks=(0, 1)):
+        for block in blocks:
+            self.rfdc.mmio.write(self._adc_fifo_isr_offset(tile, block), self.ADC_FIFO_ISR_MASK)
+
+    def read_adc_fifo_flags(self, tile, blocks=(0, 1)):
+        return {
+            block: self.rfdc.mmio.read(self._adc_fifo_isr_offset(tile, block)) & self.ADC_FIFO_ISR_MASK
+            for block in blocks
+        }
+
+    def set_dac_rate(self, tile, f_s_mhz):
+        """Reprogram a DAC tile's sample rate (its FIFO stopped meanwhile).
+
+        The fabric clock divider is left as built, so the tile's fabric
+        clock scales with the rate (30.72 MHz at 983.04 MSPS).
+        """
+        dac_tile = self.rfdc.dac_tiles[tile]
+        dac_tile.SetupFIFO(False)
+        dac_tile.DynamicPLLConfig(1, self.LMX_FREQ_MHZ, float(f_s_mhz))
+        dac_tile.SetupFIFO(True)
+
     def set_dac_nco(self, f_c_mhz, f_s_mhz, tile, block):
         """Configure an RF-DAC fine mixer to up-convert complex I/Q to ``f_c_mhz``.
 
