@@ -7,8 +7,8 @@
 #
 # Every check script ends with check_sim_log (or, for a script that only
 # aggregates other checked scripts, report_check_ok), so a passing run
-# always prints one standard line, "SIM CHECK OK: <marker>". Callers such
-# as pi-task can match that line for any script; the specific marker
+# always prints one standard line, "SIM CHECK OK: <marker>". Callers can
+# match that line for any script; the specific marker
 # lives only in the script.
 report_check_ok() {
   echo "SIM CHECK OK: $1"

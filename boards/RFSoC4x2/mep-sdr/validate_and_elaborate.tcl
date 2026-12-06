@@ -209,6 +209,8 @@ set expected_tile0_base [list \
     axis_combiner_D/aresetn \
     axis_subset_converter_C/aresetn \
     axis_subset_converter_D/aresetn \
+    decim4_C/aresetn \
+    decim4_D/aresetn \
     pps_sync_ctrl_0/tile0_base_resetn \
     proc_sys_reset_0/peripheral_aresetn]
 set tile0_base_ok [expr {$tile0_base_net ne "" &&
@@ -216,7 +218,7 @@ set tile0_base_ok [expr {$tile0_base_net ne "" &&
     [llength [port_names_on_net $tile0_base_net]] == 0 &&
     $tile0_base_net ne $tile0_controlled_net}]
 record_check $tile0_base_ok \
-             "tile 0 downstream/base reset endpoints are unchanged"
+             "tile 0 downstream/base reset endpoints are unchanged (plus decim4_C/D)"
 
 set tile2_base_net [pin_net pps_sync_ctrl_0/tile2_base_resetn]
 set expected_tile2_base [list \
@@ -226,6 +228,8 @@ set expected_tile2_base [list \
     axis_combiner_B/aresetn \
     axis_subset_converter_A/aresetn \
     axis_subset_converter_B/aresetn \
+    decim4_A/aresetn \
+    decim4_B/aresetn \
     pps_sync_ctrl_0/tile2_base_resetn \
     rst_307M2/peripheral_aresetn]
 set tile2_base_ok [expr {$tile2_base_net ne "" &&
@@ -233,7 +237,7 @@ set tile2_base_ok [expr {$tile2_base_net ne "" &&
     [llength [port_names_on_net $tile2_base_net]] == 0 &&
     $tile2_base_net ne $tile2_controlled_net}]
 record_check $tile2_base_ok \
-             "tile 2 downstream/base reset endpoints are unchanged"
+             "tile 2 downstream/base reset endpoints are unchanged (plus decim4_A/B)"
 
 puts "\n--- 7. Status outputs remain software-only ---"
 foreach status_pin {tile0_started tile2_started} {
@@ -347,6 +351,7 @@ if {$eth_ok} {
 # Entries name a cell or a cell's slave interface.
 set expected_segments {
     arp_icmp_handler_0 0xA0060000 0x00010000
+    axi_gpio_decim 0xA00E0000 0x00010000
     adc_to_udp_stream_A 0xA0030000 0x00010000
     adc_to_udp_stream_B 0xA0020000 0x00010000
     adc_to_udp_stream_C 0xA0040000 0x00010000
@@ -371,6 +376,136 @@ foreach {cell offset range} $expected_segments {
                       [bd_hex_to_int [get_property RANGE $seg]] == $range}]
     }
     record_check $ok "$cell mapped at $offset/$range"
+}
+
+puts "\n--- 8b. RFDC 4.096 GSPS config and decim4_iq decimators ---"
+# The RFDC's nominal config is filtered mode (4.096 GSPS, 16x, 8 words,
+# 32 MHz); one decim4_iq per channel sits between the RFDC master ports and the
+# combiners; axi_gpio_decim sets the mode and reads back mode and
+# saturation.
+proc net_of {pin_path} { return [pin_net $pin_path] }
+foreach t {0 2} {
+    foreach {param want} [list Sampling_Rate 4.096 Fabric_Freq 32.000 Outclk_Freq 32.000] {
+        set have [get_property CONFIG.ADC${t}_${param} [get_bd_cells rfdc]]
+        record_check [expr {$have == $want}] "rfdc ADC${t}_${param} = $want (is $have)"
+    }
+}
+foreach b {00 01 02 03 20 21 22 23} {
+    set w [get_property CONFIG.ADC_Data_Width$b [get_bd_cells rfdc]]
+    set d [get_property CONFIG.ADC_Decimation_Mode$b [get_bd_cells rfdc]]
+    record_check [expr {$w == 8 && $d == 16}] "rfdc ADC $b: 8 words, 16x (is $w words, ${d}x)"
+}
+set tile_of {A 2 B 2 C 0 D 0}
+set ports_of {A {22 23} B {20 21} C {02 03} D {00 01}}
+foreach ch {A B C D} {
+    set cell [get_bd_cells -quiet decim4_$ch]
+    record_check [expr {[llength $cell] == 1 &&
+                        [get_property VLNV $cell] eq "user.org:user:decim4_iq:1.0"}] \
+                 "decim4_$ch is user.org:user:decim4_iq:1.0"
+    lassign [dict get $ports_of $ch] pi pq
+    record_check [lists_equal [intf_peers rfdc/m${pi}_axis] [list decim4_$ch/S_AXIS_I]] \
+                 "rfdc/m${pi}_axis (I) feeds only decim4_$ch/S_AXIS_I"
+    record_check [lists_equal [intf_peers rfdc/m${pq}_axis] [list decim4_$ch/S_AXIS_Q]] \
+                 "rfdc/m${pq}_axis (Q) feeds only decim4_$ch/S_AXIS_Q"
+    record_check [lists_equal [intf_peers decim4_$ch/M_AXIS_I] [list axis_combiner_$ch/S00_AXIS]] \
+                 "decim4_$ch/M_AXIS_I feeds axis_combiner_$ch/S00_AXIS"
+    record_check [lists_equal [intf_peers decim4_$ch/M_AXIS_Q] [list axis_combiner_$ch/S01_AXIS]] \
+                 "decim4_$ch/M_AXIS_Q feeds axis_combiner_$ch/S01_AXIS"
+    set t [dict get $tile_of $ch]
+    record_check [expr {[net_of decim4_$ch/aclk] ne "" &&
+                        [net_of decim4_$ch/aclk] eq [net_of rfdc/clk_adc$t] &&
+                        [net_of decim4_$ch/aclk] eq [net_of rfdc/m${t}_axis_aclk]}] \
+                 "decim4_$ch/aclk is clk_adc$t, the RFDC tile $t stream clock"
+    set base [expr {$t == 0 ? "pps_sync_ctrl_0/tile0_base_resetn" : "pps_sync_ctrl_0/tile2_base_resetn"}]
+    record_check [expr {[net_of decim4_$ch/aresetn] ne "" &&
+                        [net_of decim4_$ch/aresetn] eq [net_of $base]}] \
+                 "decim4_$ch/aresetn is the tile $t base reset (not the PPS-controlled reset)"
+    record_check [expr {[net_of decim4_$ch/ctrl_clk] ne "" &&
+                        [net_of decim4_$ch/ctrl_clk] eq [net_of axi_gpio_decim/s_axi_aclk]}] \
+                 "decim4_$ch/ctrl_clk is the GPIO clock"
+}
+set gpio [get_bd_cells -quiet axi_gpio_decim]
+record_check [expr {[llength $gpio] == 1}] "one axi_gpio_decim"
+if {[llength $gpio] == 1} {
+    foreach {param want} {C_IS_DUAL 1 C_ALL_OUTPUTS 1 C_GPIO_WIDTH 2 C_ALL_INPUTS_2 1 C_GPIO2_WIDTH 10} {
+        set have [get_property CONFIG.$param $gpio]
+        record_check [expr {$have == $want}] "axi_gpio_decim $param = $want (is $have)"
+    }
+    set dflt [bd_hex_to_int [get_property CONFIG.C_DOUT_DEFAULT $gpio]]
+    record_check [expr {$dflt == 1}] "axi_gpio_decim boots in filtered mode (C_DOUT_DEFAULT 1)"
+}
+foreach {slice from} {decim_mode_bit 0 decim_sat_clear_bit 1} {
+    set c [get_bd_cells -quiet $slice]
+    record_check [expr {[llength $c] == 1 &&
+                        [get_property CONFIG.DIN_FROM $c] == $from &&
+                        [get_property CONFIG.DIN_TO $c] == $from &&
+                        [net_of $slice/Din] eq [net_of axi_gpio_decim/gpio_io_o]}] \
+                 "$slice takes GPIO channel 1 bit $from"
+}
+record_check [lists_equal [pin_paths_on_net [net_of decim_mode_bit/Dout]] \
+    [list decim4_A/mode_filtered decim4_B/mode_filtered decim4_C/mode_filtered \
+          decim4_D/mode_filtered decim_mode_bit/Dout]] \
+    "the mode bit drives all four decimators and nothing else"
+record_check [lists_equal [pin_paths_on_net [net_of decim_sat_clear_bit/Dout]] \
+    [list decim4_A/sat_clear decim4_B/sat_clear decim4_C/sat_clear \
+          decim4_D/sat_clear interp4_A/sat_clear interp4_B/sat_clear \
+          decim_sat_clear_bit/Dout]] \
+    "the saturation clear drives the four decimators and two interpolators and nothing else"
+set i 0
+foreach what {mode_status sat_status} {
+    foreach ch {A B C D} {
+        record_check [expr {[net_of decim4_$ch/$what] ne "" &&
+                            [net_of decim4_$ch/$what] eq [net_of decim_status/In$i]}] \
+                     "decim4_$ch/$what is GPIO channel 2 bit $i"
+        incr i
+    }
+}
+foreach {ch i} {A 8 B 9} {
+    record_check [expr {[net_of interp4_$ch/sat_status] ne "" &&
+                        [net_of interp4_$ch/sat_status] eq [net_of decim_status/In$i]}] \
+                 "interp4_$ch/sat_status is GPIO channel 2 bit $i"
+}
+record_check [expr {[get_property CONFIG.NUM_PORTS [get_bd_cells decim_status]] == 10 &&
+                    [net_of decim_status/dout] eq [net_of axi_gpio_decim/gpio2_io_i]}] \
+             "decim_status (10 bits) is GPIO channel 2"
+
+puts "\n--- 8c. RFDC DACs at 4.096 GSPS and interp4_iq interpolators ---"
+# Each DAC tile runs
+# at 4.096 GSPS from the 491.52 MHz reference (VCO 12288, divider 3) with
+# 16x interpolation, 16 words per beat and a 32 MHz stream clock; one
+# interp4_iq per channel sits between its function_gen_to_dac and the RFDC.
+foreach t {0 2} {
+    foreach {param want} [list Sampling_Rate 4.096 Refclk_Freq 491.520 Fabric_Freq 32.000 Outclk_Freq 32.000] {
+        set have [get_property CONFIG.DAC${t}_${param} [get_bd_cells rfdc]]
+        record_check [expr {$have == $want}] "rfdc DAC${t}_${param} = $want (is $have)"
+    }
+    set w [get_property CONFIG.DAC_Data_Width${t}0 [get_bd_cells rfdc]]
+    set n [get_property CONFIG.DAC_Interpolation_Mode${t}0 [get_bd_cells rfdc]]
+    set m [get_property CONFIG.DAC_Mode${t}0 [get_bd_cells rfdc]]
+    record_check [expr {$w == 16 && $n == 16 && $m == 0}] \
+                 "rfdc DAC ${t}0: 16 words, 16x, full-Nyquist datapath (is $w words, ${n}x, mode $m)"
+}
+foreach {ch t s} {A 2 s20_axis B 0 s00_axis} {
+    set cell [get_bd_cells -quiet interp4_$ch]
+    record_check [expr {[llength $cell] == 1 &&
+                        [get_property VLNV $cell] eq "user.org:user:interp4_iq:1.0"}] \
+                 "interp4_$ch is user.org:user:interp4_iq:1.0"
+    record_check [lists_equal [intf_peers function_gen_to_dac_$ch/M00_AXIS] [list interp4_$ch/S_AXIS]] \
+                 "function_gen_to_dac_$ch/M00_AXIS feeds only interp4_$ch/S_AXIS"
+    record_check [lists_equal [intf_peers interp4_$ch/M_AXIS] [list rfdc/$s]] \
+                 "interp4_$ch/M_AXIS feeds only rfdc/$s"
+    record_check [expr {[net_of interp4_$ch/aclk] ne "" &&
+                        [net_of interp4_$ch/aclk] eq [net_of rfdc/clk_dac$t] &&
+                        [net_of interp4_$ch/aclk] eq [net_of rfdc/s${t}_axis_aclk] &&
+                        [net_of interp4_$ch/aclk] eq [net_of function_gen_to_dac_$ch/m00_axis_aclk]}] \
+                 "interp4_$ch/aclk is clk_dac$t, the RFDC DAC tile $t stream clock and the generator clock"
+    record_check [expr {[net_of interp4_$ch/aresetn] ne "" &&
+                        [net_of interp4_$ch/aresetn] eq [net_of rfdc/s${t}_axis_aresetn] &&
+                        [net_of interp4_$ch/aresetn] eq [net_of function_gen_to_dac_$ch/m00_axis_aresetn]}] \
+                 "interp4_$ch/aresetn is the DAC tile $t stream reset"
+    record_check [expr {[net_of interp4_$ch/ctrl_clk] ne "" &&
+                        [net_of interp4_$ch/ctrl_clk] eq [net_of axi_gpio_decim/s_axi_aclk]}] \
+                 "interp4_$ch/ctrl_clk is the GPIO clock"
 }
 
 puts "\n--- 9. Output products, wrapper, and RTL elaboration ---"

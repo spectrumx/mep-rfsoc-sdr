@@ -2,29 +2,28 @@
 
 ## RFDC DAC Connection Overview
 
-`function_gen_to_dac_1.0` is packaged as a Vivado block-design IP that is controlled over AXI4-Lite and drives a Zynq UltraScale+ RF Data Converter DAC AXI4-Stream input. The active IP contract is the migrated RFDC configuration below.
+`function_gen_to_dac_1.0` is packaged as a Vivado block-design IP that is controlled over AXI4-Lite and produces a 64 MSPS I/Q stream for an RF-DAC. Since the 4.096 GSPS TX image it no longer drives the RFDC directly: an `interp4_iq` 4x interpolator ([design](interp4_filter.md)) sits between the generator and each RFDC DAC input. The generator itself is unchanged.
 
-| RFDC setting | Value |
+| Setting | Value |
 |---|---|
-| DAC tile/block | DAC 0 |
-| Analog Output Data | Real |
-| Interpolation Mode | 16 |
-| Samples per AXI4-Stream Cycle | 4 |
-| Datapath Mode | DUC 0 to Fs/2 |
-| Mixer Type | Fine |
-| Mixer Mode | I/Q -> Real |
+| DAC tiles/blocks | DAC 0 block 0 (port B), DAC 2 block 0 (port A) |
+| Generator output | 64 MSPS I/Q, 2 complex samples per 32 MHz beat (4 words) |
+| Fabric interpolation | 4x (`interp4_iq`: FIR1a + FIR2) to 256 MSPS, 8 complex samples per beat (16 words) |
+| RFDC interpolation | 16x (FIR1a, FIR2, FIR3, FIR4), 64x in all |
+| Samples per AXI4-Stream cycle (RFDC) | 16 |
+| Datapath Mode | DUC 0 to Fs/2 (full Nyquist) |
+| Mixer Type / Mode | Fine / I/Q -> Real |
 | Decoder Mode | SNR Optimized |
-| DAC Sampling Rate | 1024 MHz |
-| RFDC reference clock | 491.52 MHz |
+| DAC Sampling Rate | 4096 MHz (3932.16 MHz for loopback tests) |
+| RFDC reference clock | 491.52 MHz (VCO 12288 MHz, output divider 3) |
 
 Rate and stream implications:
 
-- Fabric-side complex sample rate: `1024 MSPS / 16 = 64 MSPS`.
-- RFDC samples per AXI4-Stream cycle means 4 total signed 16-bit RFDC stream words per accepted AXIS beat.
-- Each complex sample is an interleaved I/Q pair, so one beat carries 2 complex samples.
-- Required `m00_axis_tdata` width: `4 words * 16 bits = 64 bits`.
-- Required AXIS beat clock: `64 MSPS / 2 complex samples per beat = 32 MHz`.
+- Generator complex sample rate: `4096 MSPS / 64 = 64 MSPS`, as before.
+- Generator stream: 4 signed 16-bit words per beat (2 interleaved I/Q pairs), `m00_axis_tdata` 64 bits, 32 MHz beat clock.
+- RFDC stream: 16 words per beat (8 I/Q pairs), 256 bits, the same 32 MHz clock (the DAC tile's clock out, Fs / 128).
 - The stream is continuous sample data, not a packet interface. Packet-only ports are intentionally absent: no `tlast`, no `tkeep`, no `tuser`.
+- The RF-DAC ignores `tvalid` (PG269 p.123); `interp4_iq` feeds zeros for beats without it, so a stopped generator gives a silent DAC.
 
 ## Beat Map
 

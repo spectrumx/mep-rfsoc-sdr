@@ -28,7 +28,7 @@ BITFILE_NAME = "sdr_bitstream.bit"
 LOCK_FILE = os.path.join(os.sep, "var", "lock", "rfsoc.lock")
 
 ADC_SAMPLE_FREQUENCY_MHZ = 1024
-DAC_SAMPLE_FREQUENCY_MHZ = 1024
+DAC_SAMPLE_FREQUENCY_MHZ = 4096
 ADC_DECIMATION = 16
 ADC_IF_MHZ = 1090
 OVERLAY_SETTLE_TIME_S = 5.0
@@ -36,9 +36,72 @@ PPS_SYNC_ARM_TIMEOUT_S = 0.1
 
 ALL_CHANNELS = ("A", "B", "C", "D")
 
+# Capture modes of the 4.096 GSPS bitstream (decim4_iq decimators and the
+# axi_gpio_decim control GPIO). Both give 64 MSPS I/Q, 2 samples per 32 MHz
+# clock, so the stream path and its header are the same in either mode.
+#   filtered: ADC 4096 MSPS, RFDC 16x to 256 MSPS (8 words per clock), then
+#             the fabric FIR2 + FIR1a 4x (same filters and output rate as
+#             the RFDC's own 1024 MSPS chain), 17-beat start flush
+#   direct:   ADC 1024 MSPS, RFDC 16x, 2 words per clock, decimators
+#             bypassed: today's data path, for captures that must start at
+#             the PPS edge with the shortest latency
+# Bitstreams without the decimators run direct mode only, as before.
+@dataclass(frozen=True)
+class CaptureMode:
+    name: str
+    adc_fs_mhz: float
+    rfdc_read_words: int
+    fab_clk_div_code: int    # RFDC FabClkOutDiv code: /2^(code-1) after a fixed /8
+    total_decimation: int
+    decim_mode_bit: int
+
+
+CAPTURE_MODES = {
+    "filtered": CaptureMode("filtered", 4096.0, 8, 5, 64, 1),
+    "direct": CaptureMode("direct", 1024.0, 2, 3, 16, 0),
+}
+CAPTURE_MODE_CHOICES = tuple(CAPTURE_MODES)
+DEFAULT_CAPTURE_MODE = "filtered"
+DECIM_GPIO_NAME = "axi_gpio_decim"
+DECIM_GPIO_OUT = 0x0      # channel 1: bit 0 mode (1 = filtered), bit 1 saturation clear
+DECIM_GPIO_STATUS = 0x8   # channel 2: bits 0-3 mode in use A-D, bits 4-7 sticky saturation A-D,
+                          # bits 8-9 sticky saturation of the TX interpolators on DAC A, B
+DECIM_MODE_SETTLE_S = 0.05
+ADC_TILES = (0, 2)
+ADC_BLOCKS = (0, 1)
+
+# PPS-to-first-sample latency in ADC fabric clocks (2 samples each), by
+# capture mode and start type, added to the start label so sample_idx counts
+# samples from the PPS edge. Synced: 11 clocks through
+# the RFDC and stream path (KB-1), plus the 17-beat flush and the 9-clock
+# decimator pipeline in filtered mode. Legacy next-PPS gate: 21 or 22 clocks
+# (measured on hardware; the gate jitters by one clock), the same in both modes
+# because the gate is in the stream, after the decimator.
+SAMPLES_PER_ADC_CLOCK = 2
+START_LATENCY_CLOCKS = {
+    ("direct", "synced"): 11,
+    ("filtered", "synced"): 11 + 17 + 9,
+    ("direct", "legacy"): 22,
+    ("filtered", "legacy"): 22,
+}
+
 TX_CHANNEL_CHOICES = ("A", "B", "A,B", "None")
 TX_WAVEFORM_SINE_COS = 1
 TX_BASEBAND_NYQUIST_MHZ = 32.0
+# TX DAC sample rates. The DACs
+# run at 4096 MSPS (491.52 MHz x 25 / 3, the ADCs' VCO): the 64 MSPS function
+# generator feeds the interp4_iq fabric 4x interpolator and the RFDC's 16x,
+# 64x in all (TX_INTERPOLATION). 3932.16 MSPS (491.52 x 24 / 3) is for
+# loopback tests: each tile has its own PLL, so only the DACs move; the
+# generator's 64 MSPS-design clock then runs at 61.44 MSPS, its images
+# (f +- k * 61.44 MHz) no longer land on the receive aliases (f +- k * 64 MHz),
+# and the DAC image (Fs - f) lands 163.84 MHz from the tone instead of on it.
+TX_INTERPOLATION = 64
+TX_DAC_RATE_CHOICES_MHZ = (float(DAC_SAMPLE_FREQUENCY_MHZ), 3932.16)
+# Usable output bands of the DAC's full-Nyquist datapath (PG269 Table 60):
+# 0-0.45 Fs, and 0.55-0.95 Fs with mix-mode (second Nyquist zone).
+# The DAC output mode itself is chosen per carrier in SDROverlay._dac_nyquist_setting.
+TX_BANDS_FS = ((0.0, 0.45), (0.55, 0.95))
 TX_MAX_AMPLITUDE_BINS = 8191
 TX_DEFAULT_PHASE = 0
 TX_DEFAULT_OFFSET = 0
@@ -88,6 +151,8 @@ class CaptureData:
     network_error: object = None  # why the last capture start was refused
     resolve_timeout_s: float = 3.0
     channels: tuple = field(default_factory=tuple)
+    capture_mode: str = "direct"
+    decimator: object = None  # decimator mode/saturation readback, or None
 
     # The service still stores these values here for wire compatibility. The
     # shared control implementation never publishes MQTT messages itself.
@@ -110,6 +175,7 @@ class CaptureData:
     )
     tx_amplitude_bins: int = 0
     tx_amplitude_configured: bool = False
+    tx_dac_rate_mhz: float = float(DAC_SAMPLE_FREQUENCY_MHZ)
 
 
 def status_number(value):
@@ -138,6 +204,9 @@ def status_payload(data):
         "pps_sync": data.pps_sync,
         "network": data.network,
         "channels": data.channels,
+        "capture_mode": data.capture_mode,
+        "adc_sample_rate_mhz": adc_sample_frequency_mhz(data),
+        "decimator": data.decimator,
         "tx_enabled": data.tx_enabled,
         "tx_channels": data.tx_channels,
         "tx_center_freq": data.tx_center_freq,
@@ -145,7 +214,19 @@ def status_payload(data):
         "tx_offset_freq_by_channel": data.tx_offset_freq_by_channel,
         "tx_amplitude_bins": data.tx_amplitude_bins,
         "tx_amplitude_configured": data.tx_amplitude_configured,
+        "tx_dac_rate_mhz": data.tx_dac_rate_mhz,
+        "tx_band": tx_band(data.tx_center_freq, data.tx_dac_rate_mhz),
     }
+
+
+def tx_band(center_mhz, rate_mhz):
+    """Nyquist zone of the TX carrier and whether it is in a usable DAC band."""
+    if center_mhz is None:
+        return None
+    f = abs(float(center_mhz))
+    zone = int(f // (rate_mhz / 2.0)) + 1
+    in_band = any(lo * rate_mhz <= f <= hi * rate_mhz for lo, hi in TX_BANDS_FS)
+    return {"nyquist_zone": zone, "in_band": in_band}
 
 
 def get_bitfile_path(explicit_path=None):
@@ -175,7 +256,33 @@ def get_bitfile_path(explicit_path=None):
 
 
 def adc_sample_rate_hz():
+    """Output sample rate: 64 MSPS in both capture modes."""
     return int(ADC_SAMPLE_FREQUENCY_MHZ * 1_000_000 / ADC_DECIMATION)
+
+
+def has_decimator(data):
+    return data.ol is not None and getattr(data.ol, DECIM_GPIO_NAME, None) is not None
+
+
+def adc_sample_frequency_mhz(data):
+    """ADC sample rate for the current capture mode (1024 MHz without decimators)."""
+    if data.ol is not None and has_decimator(data):
+        return CAPTURE_MODES[data.capture_mode].adc_fs_mhz
+    return float(ADC_SAMPLE_FREQUENCY_MHZ)
+
+
+def parse_capture_mode(value):
+    mode = str(value).strip().lower()
+    if mode not in CAPTURE_MODES:
+        raise CommandError(
+            f"capture mode must be one of {', '.join(CAPTURE_MODE_CHOICES)}"
+        )
+    return mode
+
+
+def start_label_offset_samples(data, start):
+    """Samples from the PPS edge to the first delivered sample (start label)."""
+    return SAMPLES_PER_ADC_CLOCK * START_LATENCY_CLOCKS[(data.capture_mode, start)]
 
 
 def tx_amplitude_bins_to_q15(amplitude_bins):
@@ -294,7 +401,20 @@ def configure_tx_function_generator(channel, tx_offset_mhz, tx_amplitude_q15, da
 
     regs.ENABLE = 0
     tx_offset_mhz = float(tx_offset_mhz)
-    tx_offset_hz = int(round(tx_offset_mhz * 1e6))
+    rate = data.tx_dac_rate_mhz
+    if rate == DAC_SAMPLE_FREQUENCY_MHZ:
+        tx_offset_hz = int(round(tx_offset_mhz * 1e6))
+    else:
+        # The generator computes its phase step for a 64 MSPS clock
+        # (lut_waveform_gen CLOCK_FREQUENCY); at rate/64 the tone scales by
+        # rate/4096, so program the offset scaled by the inverse.
+        limit = rate / TX_INTERPOLATION / 2
+        if abs(tx_offset_mhz) >= limit:
+            raise ValueError(
+                f"TX offset magnitude must be less than {limit:.2f} MHz "
+                f"at a {rate:g} MSPS DAC rate"
+            )
+        tx_offset_hz = int(round(tx_offset_mhz * 1e6 * DAC_SAMPLE_FREQUENCY_MHZ / rate))
     tx_offset_reg = encode_signed_frequency_hz(tx_offset_hz)
     regs.WAVEFORM_TYPE = TX_WAVEFORM_SINE_COS
     regs.FREQUENCY = tx_offset_reg
@@ -329,10 +449,46 @@ def apply_tx_center_freq(channel, data):
     set_tx_dac_nco(
         data.ol,
         data.tx_center_freq,
-        DAC_SAMPLE_FREQUENCY_MHZ,
+        data.tx_dac_rate_mhz,
         cfg["dac_tile"],
         cfg["dac_block"],
     )
+
+
+def parse_tx_dac_rate(value):
+    rate = float(value)
+    for choice in TX_DAC_RATE_CHOICES_MHZ:
+        if abs(rate - choice) < 1e-6:
+            return choice
+    raise CommandError(
+        "TX DAC rate must be one of "
+        + ", ".join(f"{c:g}" for c in TX_DAC_RATE_CHOICES_MHZ) + " MSPS"
+    )
+
+
+def set_tx_dac_rate(value, data):
+    """Change the TX DAC tiles' sample rate (TX stopped). Test use only."""
+    rate = parse_tx_dac_rate(value)
+    if data.tx_enabled:
+        raise CommandError("the TX DAC rate can only be changed with TX stopped; send tx_stop first")
+    if rate == data.tx_dac_rate_mhz:
+        return
+    tiles = sorted({cfg["dac_tile"] for cfg in TX_CHANNEL_CONFIG.values()})
+    previous = data.tx_dac_rate_mhz
+    try:
+        for tile in tiles:
+            data.ol.set_dac_rate(tile, rate)
+        verify_pll_locks(data, tiles=tiles, converter_type="dac")
+    except Exception:
+        logging.exception("TX DAC rate change to %g MSPS failed; restoring %g", rate, previous)
+        for tile in tiles:
+            try:
+                data.ol.set_dac_rate(tile, previous)
+            except Exception:
+                logging.exception("TX DAC rate restore failed on tile %d", tile)
+        raise
+    data.tx_dac_rate_mhz = rate
+    logging.info("TX DAC rate set to %g MSPS on tiles %s", rate, tiles)
 
 
 def require_tx_ready_to_start(data):
@@ -443,9 +599,11 @@ def update_adc_nco(freq_mhz, data):
 
     # Pass the physical RF center frequency. SDROverlay selects the RFDC NCO
     # sign from Nyquist-zone parity so the complex I/Q spectrum keeps the same
-    # frequency orientation on both sides of a Nyquist-zone boundary.
+    # frequency orientation on both sides of a Nyquist-zone boundary. The
+    # zone depends on the ADC rate, so it follows the capture mode.
+    f_s_mhz = adc_sample_frequency_mhz(data)
     for tile, block in ((0, 0), (0, 1), (2, 0), (2, 1)):
-        data.ol.set_adc_nco(freq_mhz, ADC_SAMPLE_FREQUENCY_MHZ, tile, block)
+        data.ol.set_adc_nco(freq_mhz, f_s_mhz, tile, block)
 
     # Stream metadata is written to every RX stream so later channel changes do
     # not expose stale frequency or sample-rate metadata.
@@ -455,6 +613,110 @@ def update_adc_nco(freq_mhz, data):
     # Set this last so status never claims a retune that failed partway through.
     data.f_if_hz = freq_hz
     logging.info("ADC mixer and metadata updated to %.3f MHz", freq_mhz)
+
+
+def _decim_gpio(data):
+    return getattr(data.ol, DECIM_GPIO_NAME)
+
+
+def read_decimator_status(data):
+    """Mode in use and sticky saturation per channel, from axi_gpio_decim."""
+    if not has_decimator(data):
+        data.decimator = None
+        return None
+    value = int(_decim_gpio(data).read(DECIM_GPIO_STATUS))
+    status = {
+        "mode_filtered": {ch: bool(value >> i & 1) for i, ch in enumerate(ALL_CHANNELS)},
+        "saturated": {ch: bool(value >> (4 + i) & 1) for i, ch in enumerate(ALL_CHANNELS)},
+        "tx_saturated": {ch: bool(value >> (8 + i) & 1) for i, ch in enumerate(("A", "B"))},
+    }
+    data.decimator = status
+    return status
+
+
+def clear_decimator_saturation(data):
+    """Pulse the saturation clear (GPIO channel 1 bit 1), keeping the mode."""
+    if not has_decimator(data):
+        raise CommandError("this bitstream has no decimators")
+    gpio = _decim_gpio(data)
+    mode_bit = CAPTURE_MODES[data.capture_mode].decim_mode_bit
+    gpio.write(DECIM_GPIO_OUT, mode_bit | 0x2)
+    time.sleep(0.001)
+    gpio.write(DECIM_GPIO_OUT, mode_bit)
+    time.sleep(0.001)
+    return read_decimator_status(data)
+
+
+def apply_capture_mode(mode, freq_mhz, data):
+    """Switch the ADC tiles and the decimators to a capture mode (RX idle).
+
+    Sequence: streams held in reset; per ADC tile FIFO off,
+    DynamicPLLConfig, read words and fabric clock divider; the decimator
+    mode bit; then the mixers retuned for the new rate (which restarts the
+    FIFOs), the FIFO flags cleared, and lock, divider, words, FIFO flags and
+    the decimators' mode read back.
+    """
+    mode = parse_capture_mode(mode)
+    if not has_decimator(data):
+        if mode != "direct":
+            raise CommandError("this bitstream has no decimators: direct mode only")
+        data.capture_mode = "direct"
+        update_adc_nco(freq_mhz, data)
+        return
+    cfg = CAPTURE_MODES[mode]
+    set_channel_ctrl(Ctrl.RESET, data)
+    previous = data.capture_mode
+    data.capture_mode = mode
+    try:
+        for tile in ADC_TILES:
+            data.ol.configure_adc_rate(
+                tile, cfg.adc_fs_mhz, cfg.rfdc_read_words, cfg.fab_clk_div_code, ADC_BLOCKS
+            )
+        _decim_gpio(data).write(DECIM_GPIO_OUT, cfg.decim_mode_bit)
+        update_adc_nco(freq_mhz, data)
+        for tile in ADC_TILES:
+            data.ol.clear_adc_fifo_flags(tile, ADC_BLOCKS)
+        verify_pll_locks(data, tiles=ADC_TILES)
+        problems = []
+        for tile in ADC_TILES:
+            rb = data.ol.adc_rate_readback(tile, ADC_BLOCKS)
+            if rb["fab_clk_div_code"] != cfg.fab_clk_div_code:
+                problems.append(f"tile {tile} FabClkOutDiv {rb['fab_clk_div_code']}")
+            for block, words in rb["read_words"].items():
+                if words != cfg.rfdc_read_words:
+                    problems.append(f"tile {tile} block {block} FabRdVldWords {words}")
+        deadline = time.monotonic() + DECIM_MODE_SETTLE_S
+        while True:
+            status = read_decimator_status(data)
+            wrong = [ch for ch, on in status["mode_filtered"].items() if on != bool(cfg.decim_mode_bit)]
+            if not wrong or time.monotonic() >= deadline:
+                break
+            time.sleep(0.002)
+        if wrong:
+            problems.append(f"decimator mode not {mode} on {','.join(wrong)}")
+        for tile in ADC_TILES:
+            flags = data.ol.read_adc_fifo_flags(tile, ADC_BLOCKS)
+            for block, value in flags.items():
+                if value:
+                    problems.append(f"tile {tile} block {block} FIFO flags 0x{value:x}")
+        if problems:
+            raise RuntimeError(f"capture mode {mode} read-back: " + "; ".join(problems))
+    except Exception:
+        logging.exception("Capture mode change %s -> %s failed", previous, mode)
+        hold_capture_in_reset(data)
+        data.state = "error"
+        raise
+    logging.info("Capture mode %s: ADC %.0f MSPS, %d words, divider code %d",
+                 mode, cfg.adc_fs_mhz, cfg.rfdc_read_words, cfg.fab_clk_div_code)
+
+
+def set_capture_mode(value, data):
+    mode = parse_capture_mode(value)
+    _require_rx_idle(data, "a capture mode change")
+    apply_capture_mode(mode, data.f_if_hz / 1e6, data)
+    if data.state == "error":
+        data.state = "ready"
+    update_state(data)
 
 
 def set_channel_ctrl(ctrl, data):
@@ -575,16 +837,23 @@ def select_legacy_pps_mode(data):
         logging.info("PPS sync controller returned to bypass for legacy capture")
 
 
-def _write_next_pps_sample_offset(data):
+def _write_next_pps_sample_offset(data, start):
     """Wait for the first half of a second, then set SAMPLE_IDX_OFFSET for
-    a capture that starts on the next PPS."""
+    a capture that starts on the next PPS.
+
+    The label counts samples from the PPS edge: the PPS second's sample
+    count plus the known start latency for the capture mode and start type
+    (``start``: "legacy" or "synced"), so the first packet satisfies
+    sample_idx - (t + 1) * f_s = 2 * (first_sample_adc_clock - pps_adc_clock).
+    """
     current_time = time.time()
     while (current_time - int(current_time)) > 0.5:
         time.sleep(0.1)
         current_time = time.time()
     time.sleep(0.1)
     current_time_s = int(current_time) + 1
-    samples_since_epoch = current_time_s * int(round(data.f_s))
+    samples_since_epoch = (current_time_s * int(round(data.f_s))
+                           + start_label_offset_samples(data, start))
     lsb = samples_since_epoch & 0xFFFFFFFF
     msb = samples_since_epoch >> 32
     for channel in data.channels:
@@ -609,7 +878,7 @@ def capture_next_pps(data):
     select_legacy_pps_mode(data)
     set_channel_ctrl(Ctrl.RESET, data)
     data.pps_count = 0
-    _write_next_pps_sample_offset(data)
+    _write_next_pps_sample_offset(data, "legacy")
     set_channel_ctrl(Ctrl.CAPTURE_NEXT_PPS, data)
 
 
@@ -632,7 +901,7 @@ def capture_synced_pps(data):
     require_destination(data)
     set_channel_ctrl(Ctrl.RESET, data)
     data.pps_count = 0
-    _write_next_pps_sample_offset(data)
+    _write_next_pps_sample_offset(data, "synced")
     ctrl.clear_errors()
     if ctrl.bypass:
         ctrl.set_bypass(False)
@@ -729,13 +998,24 @@ def initialize_hardware(args, data, overlay_factory=None):
         set_network_addresses(data, src_ip=src_ip, dst_ip=dst_ip)
     data.ol.configure_clock(data.clock_source)
     configure_initial_tx(args, data)
+    tx_dac_rate = getattr(args, "tx_dac_rate_mhz", None)
+    if tx_dac_rate is not None and parse_tx_dac_rate(tx_dac_rate) != data.tx_dac_rate_mhz:
+        set_tx_dac_rate(tx_dac_rate, data)
     if args.tx_start:
         require_tx_ready_to_start(data)
         for channel in data.tx_channels:
             apply_tx_center_freq(channel, data)
     data.channels = ALL_CHANNELS
     set_channel_ctrl(Ctrl.RESET, data)
-    update_adc_nco(args.freq, data)
+    requested = getattr(args, "capture_mode", None)
+    if has_decimator(data):
+        mode = requested or DEFAULT_CAPTURE_MODE
+    else:
+        if requested not in (None, "direct"):
+            raise ValueError("this bitstream has no decimators: --capture-mode direct only")
+        mode = "direct"
+    data.capture_mode = mode
+    apply_capture_mode(mode, args.freq, data)
     verify_pll_locks(data)
     if args.tx_start:
         dac_tiles = sorted({TX_CHANNEL_CONFIG[ch]["dac_tile"] for ch in data.tx_channels})
@@ -784,10 +1064,19 @@ def refresh_pps_sync(data):
     return data.pps_sync
 
 
+def refresh_decimator(data):
+    try:
+        read_decimator_status(data)
+    except Exception:
+        logging.exception("Decimator status read failed")
+        data.decimator = None
+
+
 def refresh_pps_count(data):
     data.pps_count = read_pps_counter(data)
     refresh_pps_sync(data)
     refresh_network(data)
+    refresh_decimator(data)
     return data.pps_count
 
 
@@ -965,6 +1254,7 @@ class CaptureController:
                 # read the controller now (None without one, as before).
                 refresh_pps_sync(self.data)
                 refresh_network(self.data)
+                refresh_decimator(self.data)
             except Exception:
                 self.data.state = "error"
                 raise
@@ -1017,6 +1307,16 @@ class CaptureController:
             set_adc_if(value, self.data)
             return self.status(refresh=True)
 
+    def set_capture_mode(self, value):
+        with self.data.hardware_lock:
+            set_capture_mode(value, self.data)
+            return self.status(refresh=True)
+
+    def clear_decimator_saturation(self):
+        with self.data.hardware_lock:
+            clear_decimator_saturation(self.data)
+            return self.status(refresh=True)
+
     def set_frequency_metadata(self, value):
         with self.data.hardware_lock:
             write_frequency_metadata(value, self.data)
@@ -1043,6 +1343,11 @@ class CaptureController:
     def set_tx_offset_freq(self, value):
         with self.data.hardware_lock:
             set_tx_offset_freq(value, self.data)
+            return self.status(refresh=False)
+
+    def set_tx_dac_rate(self, value):
+        with self.data.hardware_lock:
+            set_tx_dac_rate(value, self.data)
             return self.status(refresh=False)
 
     def set_tx_amplitude(self, value):

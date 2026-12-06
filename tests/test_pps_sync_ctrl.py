@@ -145,7 +145,8 @@ class CaptureSequenceTests(unittest.TestCase):
         self.assertFalse(ip.bypass)
         self.assertTrue(ip.armed)
         self.assertEqual(set(ctrl_values(data).values()), {cc.Ctrl.CAPTURE.value})
-        expected_offset = 1_700_000_001 * 76_800_000
+        # labels count from the PPS edge: + 11 clocks x 2 samples (direct, synced)
+        expected_offset = 1_700_000_001 * 76_800_000 + 2 * 11
         stream = cc.stream_for("A", data).register_map
         self.assertEqual(stream.SAMPLE_IDX_OFFSET_LSB, expected_offset & 0xFFFFFFFF)
         self.assertEqual(stream.SAMPLE_IDX_OFFSET_MSB, expected_offset >> 32)

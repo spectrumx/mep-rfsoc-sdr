@@ -105,12 +105,14 @@ RESULT_SCHEMAS = {
 CONFIG_SETTERS = {
     "rx_channels": "set_rx_channels",
     "adc_if_mhz": "set_adc_if",
+    "capture_mode": "set_capture_mode",
     "frequency_metadata_hz": "set_frequency_metadata",
     "sample_rate_metadata_hz": "set_sample_rate_metadata",
     "tx_channel": "set_tx_channel",
     "tx_center_freq_mhz": "set_tx_center_freq",
     "tx_offset_freq_mhz": "set_tx_offset_freq",
     "tx_amplitude_bins": "set_tx_amplitude",
+    "tx_dac_rate_mhz": "set_tx_dac_rate",
     "src_ip": "set_src_ip",
     "dst_ip": "set_dst_ip",
 }
@@ -121,6 +123,8 @@ def _configuration(controller):
     return {
         "rx_channels": state["channels"],
         "adc_if_mhz": state["f_if_hz"] / 1e6,
+        "capture_mode": state["capture_mode"],
+        "adc_sample_rate_mhz": state["adc_sample_rate_mhz"],
         "frequency_metadata_hz": state["f_c_hz"],
         "sample_rate_hz": state["f_s"],
         "sample_rate_metadata_hz": state["f_s"],
@@ -128,6 +132,7 @@ def _configuration(controller):
         "tx_center_freq_mhz": state["tx_center_freq"],
         "tx_offset_freq_mhz": state["tx_offset_freq"],
         "tx_amplitude_bins": state["tx_amplitude_bins"],
+        "tx_dac_rate_mhz": state.get("tx_dac_rate_mhz", 4096.0),
         "tx_enabled": state["tx_enabled"],
         "src_ip": (state.get("network") or {}).get("src_ip"),
         "dst_ip": (state.get("network") or {}).get("dst_ip"),

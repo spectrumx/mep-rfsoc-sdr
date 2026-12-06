@@ -6,6 +6,30 @@ how it was measured, what is known about the cause, and the workaround.
 IP-level errata for `adc_to_udp_stream` are in
 `boards/ip/adc_to_udp_stream_1.0/ERRATA.md`.
 
+KB-6, KB-8 and KB-9 are packaging and install issues, all low severity. Two
+deliberate properties of the install flow are not tracked here: the build
+hook fetching the bitstream over the network (boards are always
+provisioned in a lab with internet access), and the un-pinned `pynq>=2.7`
+requirement (the PYNQ image on these boards is controlled by hand).
+
+## Summary
+
+The bugs are listed below from most to least severe. High severity means
+captured data can be wrong in normal use without an obvious sign; medium
+means data is wrong in a known, limited way that a receiver can work
+around; low means the problem affects installation, packaging or an
+unlikely configuration rather than captured data.
+
+| Bug | Severity | Summary |
+|---|---|---|
+| [KB-1](#kb-1-synced-starts-can-skew-adc-tiles-0-and-2-by-one-clock) | High | Synced starts can skew ADC tiles 0 and 2 by one clock (2 samples), in about 11% of starts; cause not confirmed. |
+| [KB-4](#kb-4-the-first-packet-of-a-pps-aligned-start-begins-with-2-zero-and-14-stale-samples) | Medium | The first packet of a PPS-aligned start begins with 2 zero samples, and in direct mode 14 stale ones; every start. |
+| [KB-3](#kb-3-start-timestamps-are-one-second-high-if-the-pps-edge-is-not-on-the-system-second) | Medium | Start timestamps are one second high if the PPS edge is not on the system second; seen on the test bench, not expected when deployed. |
+| [KB-11](#kb-11-the-dac-b-to-adc-c-loopback-tone-can-vanish-for-minutes-with-no-error) | Medium | The loopback tone can vanish from the receiver for minutes with no error; seen twice in self-tests, cause unknown; the test runners now detect it. |
+| [KB-8](#kb-8-a-stale-distbitstream-vversion-cache-can-be-packaged-and-nothing-clears-it) | Low | A stale bitstream cache in `dist/` can be packaged, and nothing clears it. |
+| [KB-9](#kb-9-the-systemd-unit-is-linked-in-by-hand-and-points-into-a-venv) | Low | The systemd unit is linked in by hand and points into a virtual environment. |
+| [KB-6](#kb-6-installed-wheels-have-no-mep_rfsoc_sdr__version__) | Low | Installed wheels have no `mep_rfsoc_sdr.__version__`. |
+
 ## KB-1: synced starts can skew ADC tiles 0 and 2 by one clock
 
 | | |
@@ -14,6 +38,7 @@ IP-level errata for `adc_to_udp_stream` are in
 | Streams | A/B (ADC tile 2) versus C/D (ADC tile 0) |
 | Size | exactly one ADC fabric clock (2 samples at 64 MS/s, 31.25 ns) |
 | Rate | synced: 0-44% of starts depending on the PLL lock, 11% overall; legacy: about 30% |
+| Severity | high |
 | Status | open; cause not confirmed |
 
 ### Symptom
@@ -86,61 +111,6 @@ matching packets on both streams.
   synchronization (MTS with SYSREF) or a release that crosses into both
   tile clocks deterministically. Planned with the F6 Tier B/C follow-up.
 
-## KB-2: the 10G TX path has no headroom for a saturated fifth source
-
-| | |
-|---|---|
-| Affects | `axis_switch_0` input S04 (`arp_icmp_handler_0` replies) |
-| Streams | all four ADC streams (push-back on `adc_to_udp_stream`) |
-| Size | about 18% of the 10G link is free with four streams |
-| Rate | never with the real handler; only with a source that is always valid |
-| Status | accepted design limit (found in simulation, step 6 of the ARP plan) |
-
-### Symptom
-
-In the TX chain simulation
-(`boards/RFSoC4x2/mep-sdr/sim/tx_chain/sim_tx_chain.bash`), a synthetic
-source on the fifth switch input that sends 1514-byte frames back to back
-without pause makes the stream FIFOs push back on the streams (check T3).
-Frames are still intact and in order; on hardware, push-back on
-`adc_to_udp_stream` loses samples.
-
-### Measurement (simulation, 2026-12-02, 2 ms of traffic per run)
-
-| Run | Fifth input | Link use | Push-back cycles |
-|---|---|---|---|
-| `none` | idle | 81.8% | 0 |
-| `saturated` | always-valid 1514-byte frames | 99.1% | 258659 |
-| `handler_flood_fast` | real handler, 1514-byte pings at line rate | 90.1% | 0 |
-| `handler_flood_max` | real handler, 2048-byte pings at line rate | 92.8% | 0 |
-| `handler_arp_flood` | real handler, pings at line rate plus an ARP request every ~0.7 us | 91.4% | 0 |
-
-Under the line-rate floods the handler answered 127 requests and dropped
-the rest while busy (1436 of 1563, and 1094 of 1221).
-
-### Cause
-
-The four streams use about 82% of the link, and the round-robin switch
-gives every waiting input a turn, so a source that is always ready takes
-more than the free 18%. The real handler is not such a source: it holds
-one reply at a time and accepts the next request only after that reply
-has left, so it cannot keep its input requesting.
-
-### Impact
-
-- None with the current design: no host traffic makes the handler exceed
-  the free share.
-- Any future source on the switch (another responder, a larger reply
-  buffer, several replies in flight) must keep its rate below the free
-  share, or the ADC streams lose samples.
-
-### Workaround
-
-- Not needed for the handler. A future source needs a rate limit, or a
-  switch arbitration that gives the streams priority.
-- The saturated runs stay in the simulation as a report
-  (`TX_CHAIN_LIMIT` line) so a change in headroom is visible.
-
 ## KB-3: start timestamps are one second high if the PPS edge is not on the system second
 
 | | |
@@ -149,6 +119,7 @@ has left, so it cannot keep its input requesting.
 | Streams | all four, by the same amount |
 | Size | exactly one second (`f_s` samples) |
 | Rate | test setup: 7 of 10 legacy starts, and starts in both modes in HW8; deployed setup: none expected |
+| Severity | medium |
 | Status | open; test-setup condition, safeguard not implemented |
 
 ### Symptom
@@ -194,3 +165,258 @@ edge begins one second earlier than its label.
   `pps_sequence`) and warn or refuse a timed start if it is more than
   about 50 ms off the second.
 
+
+## KB-4: the first packet of a PPS-aligned start begins with 2 zero and 14 stale samples
+
+| | |
+|---|---|
+| Affects | `capture_synced_pps` in direct mode, and every start on the 2026-12-02 image (2-word RFDC); filtered mode: the 2 zero samples only |
+| Streams | all four |
+| Size | samples 0-1 of packet 0 are zero; samples 2-15 (7 ADC clocks) carry the right amplitude but come from another time; from sample 16 on the stream is continuous |
+| Rate | every start whose packet 0 is received |
+| Severity | medium |
+| Status | open; found 2026-12-04 |
+
+### Symptom
+
+A tone captured from loopback L1 fits a single continuous sinusoid from
+sample 16 of packet 0 onwards. Samples 0-1 are exactly zero; samples 2-15 have
+the tone's amplitude but not its phase. The headers do not show it.
+
+### Measurement (2026-12-04, 300 MHz loopback, 5 MHz tone)
+
+| Image | Mode | Starts with packet 0 | Zero samples | Stale samples |
+|---|---|---|---|---|
+| 2026-12-04 (decim4_iq) | direct | 6 of 6 | 0-1 | 2-15 |
+| 2026-12-04 (decim4_iq) | filtered | 5 of 6 | 0-1 | none |
+| 2026-12-02 reference | (direct only) | 6 of 10 | 0-1 | 2-15 |
+
+### Cause (partly known)
+
+- The two zeros come after the decimator (they are there in filtered mode
+  too), most likely from `adc_to_udp_stream`'s first beat of packet 0. The
+  same packet carries the stale `first_sample_adc_clock` that the test tools
+  already skip.
+- The 7 stale beats come from the RFDC read side after its AXIS reset is
+  released. In filtered mode the decimator's 17-beat flush discards them.
+
+### Impact
+
+A capture that must begin exactly at the PPS edge has 16 unusable samples
+(250 ns) in direct mode, and 2 (31 ns) in filtered mode, at the start of
+packet 0.
+
+### Workaround
+
+Discard the first 16 samples of packet 0 in direct mode, or the first 2 in
+filtered mode.
+
+## KB-6: installed wheels have no `mep_rfsoc_sdr.__version__`
+
+| | |
+|---|---|
+| Affects | `mep_rfsoc_sdr.__version__` / `__version_tuple__` (`src/mep_rfsoc_sdr/__init__.py:1-4`) |
+| Size | the attributes are absent from every installed wheel |
+| Rate | always, for wheel installs; sdist-built trees keep the file on disk |
+| Severity | low |
+| Status | open; found 2026-12-04 |
+
+### Symptom
+
+After `pip install .`, `import mep_rfsoc_sdr; mep_rfsoc_sdr.__version__` raises
+`AttributeError`. The `try`/`except ImportError` guard swallows the missing
+module and the module `__getattr__` only resolves `SDROverlay`.
+
+### Measurement (2026-12-04)
+
+- `python -m build` produces `mep_rfsoc_sdr-0.1.3+g775b5b37f.d20261205`, whose
+  wheel has no `mep_rfsoc_sdr/_version.py`, and the sdist does.
+- Writing `src/mep_rfsoc_sdr/_version.py` by hand and rebuilding the wheel
+  still excludes it; deleting the `_version.py` line from `.gitignore`
+  (`.gitignore:44`) makes it appear in the wheel. hatchling filters the file
+  list through `.gitignore`.
+- `capture_control._package_version()` (`capture_control.py:1191-1199`) uses
+  `importlib.metadata` and returns the right version from an installed wheel,
+  so the metadata itself is fine.
+
+### Cause
+
+The `version-file` hook is registered for the sdist target only
+(`pyproject.toml:28-29`), and the generated file is gitignored, which hatchling
+honours when selecting wheel files. The two combine so that no wheel ever
+carries it.
+
+### Impact
+
+Only cosmetic today, since nothing reads `__version__`, but field logs and
+bug reports that quote it get an `AttributeError` instead of a version.
+
+### Workaround
+
+- Use `capture_control._package_version()` (or
+  `importlib.metadata.version("mep_rfsoc_sdr")`) for anything that reports a
+  version.
+- A real fix: also register
+  `[tool.hatch.build.targets.wheel.hooks.vcs] version-file = …`, or mark the
+  file as a build artifact so `.gitignore` does not filter it.
+
+## KB-8: a stale `dist/bitstream-v<version>/` cache can be packaged, and nothing clears it
+
+| | |
+|---|---|
+| Affects | `dist/bitstream-v<version>/`, the staging directory the build hook force-includes |
+| Rate | any rebuild after a failed or interrupted fetch, or after retiring a version's assets, with `src/bitstream` left empty |
+| Severity | low |
+| Status | open; found 2026-12-04 |
+
+### Symptom
+
+The hook prefers local files, then the cache, then the network
+(`get_bitstream.py:46-56`). With `src/bitstream` empty it never revalidates
+`dist/bitstream-v<version>/`, so an old or partial bitstream stays in every
+subsequent wheel for that version name. The hook's `clean()` method would
+remove it, but it never runs in the documented flow.
+
+### Measurement (2026-12-04)
+
+- Three consecutive builds with an existing `dist/bitstream-v0.1.3/` printed no
+  `Downloading` line at all; the cache was reused without a message.
+- `grep "\.clean(" hatchling/builders/plugin/interface.py` shows build-hook
+  `clean()` runs only under `HATCH_BUILD_CLEAN` / `hatch build --clean`, which
+  neither `pip install .` nor `python -m build` sets.
+
+### Cause
+
+`dist/` is the build cache and gitignored (`.gitignore:41`), and the
+version-tagged name means a rebuild for the same version sees an unchanged
+directory.
+
+### Impact
+
+Silent packaging of the wrong FPGA image under a correct-looking version
+string.
+
+### Workaround
+
+- `rm -rf dist` (or `dist/bitstream-*`) before a build whose bitstream
+  changed, or keep the file in `src/bitstream`, which always wins.
+- A real fix: stamp the cache with the asset digest, or set
+  `HATCH_BUILD_CLEAN=1` in the build wrapper.
+
+## KB-9: the systemd unit is linked in by hand and points into a venv
+
+| | |
+|---|---|
+| Affects | `src/systemd/mep-rfsoc-sdr.service`, installed by the README one-liner (`README.md:30-35`) |
+| Rate | every install; the link is not updated or removed by pip |
+| Severity | low |
+| Status | open; found 2026-12-04 |
+
+### Symptom
+
+The unit file lives inside the installed package and is symlinked into
+`/etc/systemd/system/` by hand. Nothing owns the link: pip does not know about
+it, `ExecStart` hardcodes `/usr/local/share/pynq-venv/bin/start_capture_rx`
+(`src/systemd/mep-rfsoc-sdr.service:12`), and a `pip uninstall`, a venv move, or
+a Python upgrade leaves a unit that points at a missing binary and fails at
+boot with `status=203/EXEC`.
+
+### Measurement (2026-12-04)
+
+- A plain venv install puts the unit at
+  `…/site-packages/mep_rfsoc_sdr/systemd/mep-rfsoc-sdr.service` and creates
+  `bin/start_capture_rx` with the install interpreter's shebang, so the
+  README's `importlib.resources` path and the unit's `ExecStart` are both valid
+  only while that install exists at that path.
+
+### Impact
+
+None while a board is provisioned once and left alone, which is the current
+lab pattern. Repeated installs, or any change to the venv layout, need the
+`ln -sf`, `daemon-reload` and `enable` steps re-run by hand, and a missed step
+shows up as a board that does not start streaming after a power cycle.
+
+### Workaround
+
+- Re-run the three README commands after every install, then confirm with
+  `systemctl status mep-rfsoc-sdr`.
+- A real fix: an `rfsoc_control install-service` subcommand that writes the
+  unit with the path resolved from `sys.executable` at install time and runs
+  `daemon-reload`.
+
+## KB-11: the DAC B to ADC C loopback tone can vanish for minutes with no error
+
+| | |
+|---|---|
+| Affects | loopback self-tests (DAC B into ADC C); possibly DAC B's output or ADC C's input in any use |
+| Rate | twice in about 10 hours of loopback measurement, lasting 3 and 30 minutes; one single misplaced reading in a further 1.6 hours |
+| Severity | medium |
+| Status | open; found 2026-12-05; detected by the test runners since 2026-12-05 |
+
+### Symptom
+
+During an automated loopback sweep the DAC B tone disappears from the
+receiver's output on input C. The level reads at the noise floor (about
+-107 dBFS against the expected -13 to -20 dBFS), while the board reports TX
+active at the requested carrier and offset, RX streaming, and no error. It
+then comes back by itself, or stays gone until the sweep moves on.
+
+### Measurement (2026-12-05)
+
+- Old image (bitstream `d27f0c31...`), DAC 983.04 MSPS: the TX baseline's
+  short loopback check lost the tone for 39 of 84 points over 3 minutes.
+  The same points, measured again minutes later, matched the full sweep
+  within 0.70 dB.
+- New image (bitstream `82e74ef9...`), DAC 3932.16 MSPS: in the 7 GHz
+  loopback sweep, direct mode lost the tone from the 2700 MHz carrier on,
+  for 955 of the next 957 points over 30 minutes. A live check right after
+  the sweep read every frequency tried (1000-5000 MHz) correctly in both
+  modes, and a re-run of the 957 points had no dropout.
+- In both cases TX was not stopped or restarted around the loss: the
+  runner only changes the carrier and offset between points.
+- The first lost point of the 30-minute loss (carrier 2700 MHz, offset
+  -25 MHz, the first offset at a new carrier) did not read at the noise
+  floor: the tone was at +25 MHz (-18.5 dBFS in the mirror bin), the
+  previous point's offset. Every later point read at the floor.
+
+### Measurement (2026-12-06)
+
+- New image, DAC 3932.16 MSPS, the 7 GHz loopback sweep repeated after the
+  DAC output-mode change: no loss. One direct-mode point, again the first
+  offset at a new carrier (carrier 150 MHz, offset -25 MHz), found the tone
+  at +25 MHz, the previous point's offset (-14.8 dBFS in the mirror bin,
+  -112 dBFS at -25 MHz). Measured again five times, each straight after the
+  point before it, it read correctly every time.
+
+### Cause
+
+Not known. It is not tied to frequency, receive mode (both modes lost the
+tone in the first case, only direct mode in the second) or image. The
+candidates are the board's DAC B or ADC C path, or the loopback cable and
+its connectors; nothing recorded during the losses separates them. The
+misplaced readings, both at the first offset of a new carrier, suggest that
+a capture can sometimes start before the new TX offset has reached the
+hardware; whether that is the same fault as the losses is not known.
+
+### Impact
+
+Loopback measurements taken during a loss are wrong but look like a deep
+null, so without a check they pass as data. If the cause is the board, a
+real transmission or reception could also stop silently.
+
+### Workaround
+
+The test runners (`rxperf.py` and `txbase.py` in the hardware-test
+scripts) now check every loopback reading. A reading more than 20 dB below
+the same point in the other receive mode, or below the previous reading,
+triggers a measurement of a reference tone (300 MHz carrier, +5 MHz). If
+the reference is there, the low reading is a real null and is kept. If not,
+the runner restarts TX and measures the reference again: if the tone is
+back it measures the point again, and if not it stops the run with a
+message, leaving the board restored. A low reading whose mirror bin holds a
+tone near the expected level is a misplaced tone: the runner measures the
+point again, and stops if it is misplaced twice. Every check is logged in
+the run's `events.jsonl` (`loopback_check`, `loopback_misplaced`,
+`loopback_lost`, `loopback_recovered`, `loopback_dead`), so the next loss
+will show whether restarting TX clears it, which would point at the board
+rather than the cable.

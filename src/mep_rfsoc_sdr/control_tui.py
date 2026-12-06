@@ -8,6 +8,7 @@ from .capture_control import (
     ALL_CHANNELS,
     TX_CHANNEL_CHOICES,
     parse_capture_channels,
+    parse_capture_mode,
     parse_tx_amplitude_bins,
     parse_tx_offset_mhz,
 )
@@ -45,6 +46,8 @@ def validate_configuration_value(name, value):
         return parse_capture_channels(value.replace(" ", ""))
     if name in ("adc_if_mhz", "tx_center_freq_mhz"):
         return float(value)
+    if name == "capture_mode":
+        return parse_capture_mode(value)
     if name in ("frequency_metadata_hz", "sample_rate_metadata_hz"):
         parsed = float(value)
         if name == "sample_rate_metadata_hz" and parsed <= 0:
@@ -153,6 +156,11 @@ class ControlTui:
                 ("rx_channels", "RX channels: %s" % ",".join(state["channels"])),
                 ("adc_if_mhz", "ADC IF/NCO: %.6f MHz" % (state["f_if_hz"] / 1e6)),
                 (
+                    "capture_mode",
+                    "Capture mode: %s (ADC %.0f MSPS)"
+                    % (state["capture_mode"], state["adc_sample_rate_mhz"]),
+                ),
+                (
                     "frequency_metadata_hz",
                     "Frequency metadata: %.3f Hz" % state["f_c_hz"],
                 ),
@@ -202,6 +210,7 @@ class ControlTui:
         values = {
             "rx_channels": ",".join(state["channels"]),
             "adc_if_mhz": state["f_if_hz"] / 1e6,
+            "capture_mode": state["capture_mode"],
             "frequency_metadata_hz": state["f_c_hz"],
             "sample_rate_metadata_hz": state["f_s"],
             "tx_channel": ",".join(state["tx_channels"]) or "None",
@@ -217,6 +226,7 @@ class ControlTui:
         methods = {
             "rx_channels": self.controller.set_rx_channels,
             "adc_if_mhz": self.controller.set_adc_if,
+            "capture_mode": self.controller.set_capture_mode,
             "frequency_metadata_hz": self.controller.set_frequency_metadata,
             "sample_rate_metadata_hz": self.controller.set_sample_rate_metadata,
             "tx_channel": self.controller.set_tx_channel,

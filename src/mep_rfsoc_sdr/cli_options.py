@@ -7,6 +7,7 @@ if __package__ in (None, ""):
     from capture_control import (
         ADC_IF_MHZ,
         ALL_CHANNELS,
+        CAPTURE_MODE_CHOICES,
         TX_CHANNEL_CHOICES,
         TX_MAX_AMPLITUDE_BINS,
     )
@@ -14,6 +15,7 @@ else:
     from .capture_control import (
         ADC_IF_MHZ,
         ALL_CHANNELS,
+        CAPTURE_MODE_CHOICES,
         TX_CHANNEL_CHOICES,
         TX_MAX_AMPLITUDE_BINS,
     )
@@ -41,6 +43,8 @@ class DirectArgumentParser(argparse.ArgumentParser):
         "--log-level",
         "-l",
         "--bitfile",
+        "--capture-mode",
+        "--tx-dac-rate-mhz",
     }
 
     def parse_args(self, args=None, namespace=None):
@@ -101,6 +105,14 @@ def add_hardware_arguments(parser):
         help="RX channels to capture",
     )
     parser.add_argument(
+        "--capture-mode",
+        choices=CAPTURE_MODE_CHOICES,
+        default=None,
+        help="filtered: ADC 4096 MSPS with the fabric 4x filter (default on "
+        "bitstreams with decimators); direct: ADC 1024 MSPS, decimators "
+        "bypassed, shortest PPS start latency (the only mode without them)",
+    )
+    parser.add_argument(
         "-r",
         "--reset",
         action="store_true",
@@ -143,6 +155,13 @@ def add_hardware_arguments(parser):
         type=int,
         default=None,
         help=f"TX waveform peak amplitude in DAC bins, 0..{TX_MAX_AMPLITUDE_BINS}",
+    )
+    parser.add_argument(
+        "--tx-dac-rate-mhz",
+        type=float,
+        default=None,
+        help="TX DAC sample rate in MSPS: 4096 (default) or 3932.16 (loopback "
+        "tests: moves the DAC's images off the receive aliases)",
     )
     parser.add_argument(
         "--tx-start",

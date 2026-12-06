@@ -4,7 +4,26 @@ Triage of the `report_methodology`, `report_drc` and `report_cdc` rows that a
 clean `make build` produces (`mep-sdr.runs/impl_1/post_route_reports/`). Each row
 is either accepted with a reason, or listed as open with what remains.
 
-Baseline build: 2026-12-02 (second), with the ARP resolver in
+Baseline build: 2026-12-05, with the RFDC DACs at 4.096 GSPS (16x, 16
+words, 32 MHz) behind the two `interp4_iq` interpolators, whose saturation
+flags are on `axi_gpio_decim` channel 2 bits 8-9. Timing met (WNS 1.716 ns,
+WHS 0.010 ns). The interpolators run on RFDAC0/2_CLK with 16.7-16.9 ns
+setup slack. Against the 2026-12-04 baseline: CDC-3 (Info) 235 -> 239, the
+interpolators' four `xpm_cdc_single` synchronizers (saturation clear in,
+saturation status out); MTBF UNDEFINED rows 484 -> 486 (their two status
+synchronizers, as the decimators'); the two clear synchronizers are
+> 1.8e+308 years. Every methodology and DRC count unchanged.
+
+Previous baseline build: 2026-12-04, with the RFDC ADCs at a nominal 4.096 GSPS
+(8 words, 32 MHz), the four `decim4_iq` decimators and `axi_gpio_decim`.
+Timing met (WNS 1.063 ns, WHS 0.010 ns). The worst path is still in the
+10G TX clock (`axis_data_fifo_C`, 86% routing). The decimators run on
+RFADC0/2_CLK, now analysed at 31.25 ns with 19.8-20.2 ns slack; their worst
+path is a 10.9 ns DSP adder cascade. Against the 2026-12-02 (second)
+baseline: new DPOP-3 (48) and CDC-11 (8); every other methodology, DRC and
+CDC count unchanged; MTBF UNDEFINED rows 472 -> 484 (8 are the decimator
+status synchronizers). Previous baseline, 2026-12-02 (second), with the ARP
+resolver in
 `arp_icmp_handler_0` and the streams taking their addresses from its ports
 (the stream address registers are gone). Timing met (WNS 1.713 ns, WHS
 0.010 ns). Against the first 2026-12-02 baseline (handler without the
@@ -32,6 +51,8 @@ rule or a higher count needs triage before release.
 | PDCN-1569 | 3 | AXI downsizer FIFO (Xilinx IP) | LUT-equation note inside vendor IP. |
 | RTSTAT-10 | 1 (39 nets) | AXI downsizer FIFO (Xilinx IP) | Unused IP outputs with no loads. |
 | CDC-10 | 2 | `proc_sys_reset_0`, `rst_307M2` (Xilinx IP) | Reset outputs of the Xilinx reset IP; reset synchronization is that IP's job. |
+| DPOP-3 | 48 | `decim4_*/u_rail_*`, one per FIR2 and FIR1a output adder (8 rails x 6) | Vivado builds each sum as a DSP cascade whose last stage feeds the fabric `acc` register instead of PREG. The path has about 20 ns of slack at 31.25 ns, so the suggested extra pipelining buys nothing. |
+| CDC-11 | 8 | `axi_gpio_decim` channel 1 bits to the `xpm_cdc_single` synchronizers in the four decimators (mode and saturation clear) | One quasi-static GPIO flop fanning out to four independent synchronizers in two tile clocks. Software changes the mode only with the streams stopped, and each decimator reports the mode it uses back on GPIO channel 2. |
 | (log) | 1 | `No full run available 2` | Printed by `report_synchronizer_mtbf`; informational. |
 
 ## Open
@@ -44,7 +65,7 @@ rule or a higher count needs triage before release.
 | TIMING-24 | 48 | XPM `set_max_delay -datapath_only` constraints (FIFOs, handshakes and Gray-code counters) overridden by the `-setup` false paths in `constraints.xdc`. 40 before the ARP resolver; the 8 added are clk_pl_0 to and from the TX clock (see above). |
 | TIMING-9 | 1 | Remaining adc_to_udp_stream crossings; see below. |
 | CDC-1, CDC-13 | 1172, 128 | Almost all in adc_to_udp_stream; see below. CDC-13 was 192 before the header address fields moved to the TX clock. |
-| `UNDEFINED` MTBF | 472 rows | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers: 98 rows `arp_icmp_handler_0`, 34-39 per stream, 58 XXV, 160 RFDC. Worst finite MTBF 1.8e+78 years (`adc_to_udp_stream_D/user_reset_m00_sync`, 8.06 ns settling). Previous baselines: 475 rows, 4.59e+80 years; 424 rows, 1.56e+87 years. |
+| `UNDEFINED` MTBF | 486 rows | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers: 98 rows `arp_icmp_handler_0`, 34-39 per stream, 58 XXV, 160 RFDC, 8 decimator status (mode and saturation read-back), 2 interpolator saturation status. Worst finite MTBF 6.9e+80 years (`adc_to_udp_stream_A/capture_enable_sync`). The decimators' mode and clear synchronizers and the interpolators' clear synchronizers are > 1.8e+308 years. Previous baselines: 472 rows, 1.8e+78 years; 475 rows, 4.59e+80 years; 424 rows, 1.56e+87 years. |
 
 Cleared by the 2026-11-30 fixes: TIMING-17 (512), TIMING-28 (4),
 TIMING-10 (1) and CDC-2 (4) (`ASYNC_REG`), and the adc_to_udp_stream CDC-10
