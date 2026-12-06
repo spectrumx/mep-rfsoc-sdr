@@ -6,7 +6,7 @@ how it was measured, what is known about the cause, and the workaround.
 IP-level errata for `adc_to_udp_stream` are in
 `boards/ip/adc_to_udp_stream_1.0/ERRATA.md`.
 
-KB-5 to KB-10 are packaging and install issues, all low severity. Two
+KB-6, KB-8 and KB-9 are packaging and install issues, all low severity. Two
 deliberate properties of the install flow are not tracked here: the build
 hook fetching the bitstream over the network (boards are always
 provisioned in a lab with internet access), and the un-pinned `pynq>=2.7`
@@ -25,13 +25,10 @@ unlikely configuration rather than captured data.
 | [KB-1](#kb-1-synced-starts-can-skew-adc-tiles-0-and-2-by-one-clock) | High | Synced starts can skew ADC tiles 0 and 2 by one clock (2 samples), in about 11% of starts; cause not confirmed. |
 | [KB-4](#kb-4-the-first-packet-of-a-pps-aligned-start-begins-with-2-zero-and-14-stale-samples) | Medium | The first packet of a PPS-aligned start begins with 2 zero samples, and in direct mode 14 stale ones; every start. |
 | [KB-3](#kb-3-start-timestamps-are-one-second-high-if-the-pps-edge-is-not-on-the-system-second) | Medium | Start timestamps are one second high if the PPS edge is not on the system second; seen on the test bench, not expected when deployed. |
-| [KB-5](#kb-5-the-packaged-bitstream-is-downloaded-with-no-integrity-check-and-a-partial-or-mismatched-download-is-cached-and-reused) | Low | The packaged bitstream is downloaded with no integrity check, so a partial or mismatched download can be installed and reused. |
+| [KB-11](#kb-11-the-dac-b-to-adc-c-loopback-tone-can-vanish-for-minutes-with-no-error) | Medium | The loopback tone can vanish from the receiver for minutes with no error; seen twice in self-tests, cause unknown; the test runners now detect it. |
 | [KB-8](#kb-8-a-stale-distbitstream-vversion-cache-can-be-packaged-and-nothing-clears-it) | Low | A stale bitstream cache in `dist/` can be packaged, and nothing clears it. |
-| [KB-2](#kb-2-the-10g-tx-path-has-no-headroom-for-a-saturated-fifth-source) | Low | The 10G TX path has no headroom for a fifth source that is always sending; never happens with the real ARP/ICMP handler. |
 | [KB-9](#kb-9-the-systemd-unit-is-linked-in-by-hand-and-points-into-a-venv) | Low | The systemd unit is linked in by hand and points into a virtual environment. |
-| [KB-7](#kb-7-the-wheel-installs-a-file-into-the-pynq-images-xrfclk-directory) | Low | The wheel installs a clock file into the PYNQ image's `xrfclk` directory. |
 | [KB-6](#kb-6-installed-wheels-have-no-mep_rfsoc_sdr__version__) | Low | Installed wheels have no `mep_rfsoc_sdr.__version__`. |
-| [KB-10](#kb-10-packaging-metadata-and-install-doc-hygiene) | Low | Packaging metadata and install-document hygiene. |
 
 ## KB-1: synced starts can skew ADC tiles 0 and 2 by one clock
 
@@ -113,62 +110,6 @@ matching packets on both streams.
 - A real fix needs deterministic cross-tile alignment: RFDC multi-tile
   synchronization (MTS with SYSREF) or a release that crosses into both
   tile clocks deterministically. Planned with the F6 Tier B/C follow-up.
-
-## KB-2: the 10G TX path has no headroom for a saturated fifth source
-
-| | |
-|---|---|
-| Affects | `axis_switch_0` input S04 (`arp_icmp_handler_0` replies) |
-| Streams | all four ADC streams (push-back on `adc_to_udp_stream`) |
-| Size | about 18% of the 10G link is free with four streams |
-| Rate | never with the real handler; only with a source that is always valid |
-| Severity | low |
-| Status | accepted design limit (found in simulation, step 6 of the ARP plan) |
-
-### Symptom
-
-In the TX chain simulation
-(`boards/RFSoC4x2/mep-sdr/sim/tx_chain/sim_tx_chain.bash`), a synthetic
-source on the fifth switch input that sends 1514-byte frames back to back
-without pause makes the stream FIFOs push back on the streams (check T3).
-Frames are still intact and in order; on hardware, push-back on
-`adc_to_udp_stream` loses samples.
-
-### Measurement (simulation, 2026-12-02, 2 ms of traffic per run)
-
-| Run | Fifth input | Link use | Push-back cycles |
-|---|---|---|---|
-| `none` | idle | 81.8% | 0 |
-| `saturated` | always-valid 1514-byte frames | 99.1% | 258659 |
-| `handler_flood_fast` | real handler, 1514-byte pings at line rate | 90.1% | 0 |
-| `handler_flood_max` | real handler, 2048-byte pings at line rate | 92.8% | 0 |
-| `handler_arp_flood` | real handler, pings at line rate plus an ARP request every ~0.7 us | 91.4% | 0 |
-
-Under the line-rate floods the handler answered 127 requests and dropped
-the rest while busy (1436 of 1563, and 1094 of 1221).
-
-### Cause
-
-The four streams use about 82% of the link, and the round-robin switch
-gives every waiting input a turn, so a source that is always ready takes
-more than the free 18%. The real handler is not such a source: it holds
-one reply at a time and accepts the next request only after that reply
-has left, so it cannot keep its input requesting.
-
-### Impact
-
-- None with the current design: no host traffic makes the handler exceed
-  the free share.
-- Any future source on the switch (another responder, a larger reply
-  buffer, several replies in flight) must keep its rate below the free
-  share, or the ADC streams lose samples.
-
-### Workaround
-
-- Not needed for the handler. A future source needs a rate limit, or a
-  switch arbitration that gives the streams priority.
-- The saturated runs stay in the simulation as a report
-  (`TX_CHAIN_LIMIT` line) so a change in headroom is visible.
 
 ## KB-3: start timestamps are one second high if the PPS edge is not on the system second
 
@@ -270,69 +211,6 @@ packet 0.
 Discard the first 16 samples of packet 0 in direct mode, or the first 2 in
 filtered mode.
 
-## KB-5: the packaged bitstream is downloaded with no integrity check, and a partial or mismatched download is cached and reused
-
-| | |
-|---|---|
-| Affects | the `get_bitstream.py` build hook, so every `pip install .` and `python -m build` that has to fetch the assets |
-| Files | `sdr_bitstream.bit` (34 437 482 B) and `sdr_bitstream.hwh` (1 760 620 B) baked into the wheel |
-| Size | a wrong or truncated bitstream in an installed package, undetectable at install time |
-| Rate | every build that fetches: a clean checkout with an empty `src/bitstream`, or any build after `rm -rf dist` |
-| Severity | low |
-| Status | open; found 2026-12-04 in a packaging review |
-
-### Symptom
-
-`download_file()` (`get_bitstream.py:15-20`) runs `urllib.request.urlretrieve`
-straight into the destination with no checksum, signature, or size check, and
-the release page publishes no checksums either. Three consequences:
-
-1. an interrupted download leaves a truncated file at the final name;
-2. `stage_bitstream_asset()` (`get_bitstream.py:46-56`) returns early on
-   `if dist_file.exists()`, so that truncated file is reused silently by every
-   later build, in every wheel, forever, until `dist/` is removed by hand;
-3. `release_asset_url()` (`get_bitstream.py:26-29`) prints a note and falls
-   back to `releases/latest/download/` when the version-tagged asset is
-   missing, so a wheel labelled version *v* can contain the bitstream of a
-   different release.
-
-Fetching over the network is by design and not the issue here; the absence of
-any verification is.
-
-### Measurement (2026-12-04)
-
-- A local server that sends `Content-Length: 1000000` and 1000 bytes of body:
-  `urlretrieve` raises `ContentTooShortError` and leaves a 1000-byte
-  `sdr_bitstream.bit`; the `dist_file.exists()` check is true, so the next
-  build packages it.
-- `releases/download/v9.9.9/sdr_bitstream.bit` answers 404 (so any missing tag
-  takes the `latest` path); `v0.1.3` and `latest` both answer 200 with the same
-  34 437 482-byte asset.
-- A tree with no `.git` (tarball, or a checkout without tags) builds as
-  `0.0.0` because of `fallback-version` (`pyproject.toml:38-39`) and
-  `version_is_known()` treats `0.0.0` as unknown, so such a build *always*
-  takes the `latest` path.
-
-### Impact
-
-- The pairing of package version to bitstream version, which is the reason the
-  bitstream ships inside the wheel, is not enforced anywhere.
-- A corrupted bitstream installs and loads like a valid one; PYNQ reports a
-  failure at overlay load time, on hardware, rather than at build time.
-- Nothing in the flow tells you which of the two assets went into a wheel.
-
-### Workaround
-
-- Before booting a new image, check what went in:
-  `python -m zipfile -l dist/*.whl`, and compare
-  `sha256sum src/bitstream/sdr_bitstream.bit` with the installed file under
-  `…/site-packages/mep_rfsoc_sdr/bitstream/`.
-- When the bitstream for a version changes, drop the cache first:
-  `rm -rf dist/bitstream-*` (see KB-8).
-- A real fix: publish and pin a `sha256` per asset, download to `*.part` and
-  `os.replace()` only after the digest matches, and fail the build instead of
-  falling back to `latest`.
-
 ## KB-6: installed wheels have no `mep_rfsoc_sdr.__version__`
 
 | | |
@@ -382,49 +260,6 @@ bug reports that quote it get an `AttributeError` instead of a version.
   `[tool.hatch.build.targets.wheel.hooks.vcs] version-file = …`, or mark the
   file as a build artifact so `.gitignore` does not filter it.
 
-## KB-7: the wheel installs a file into the PYNQ image's `xrfclk` directory
-
-| | |
-|---|---|
-| Affects | `"src/clk" = "/xrfclk"` in `[tool.hatch.build.targets.wheel.force-include]` (`pyproject.toml:34-36`) |
-| File | `site-packages/xrfclk/LMK04828_122.88.txt` |
-| Rate | installed on every wheel install, deleted on every `pip uninstall` |
-| Severity | low |
-| Status | open; found 2026-12-04 |
-
-### Symptom
-
-A destination starting with `/` is relative to the wheel root, so the wheel
-writes into `xrfclk/`, a directory owned by the `xrfclk` module that ships in
-the PYNQ image and is not a pip package (`pypi.org/pypi/xrfclk` answers 404).
-The package is thus declaring a file in another distribution's namespace, and
-`pip uninstall mep_rfsoc_sdr` removes a file the image needs.
-
-### Measurement (2026-12-04)
-
-- `pip install --no-deps .` into a fresh venv creates
-  `site-packages/xrfclk/LMK04828_122.88.txt` and records it in the wheel
-  `RECORD` alongside `mep_rfsoc_sdr/bitstream/*`.
-- Only the external-clock file ships. The internal-clock path calls
-  `xrfclk.set_ref_clks(lmk_freq=245.76, …)` (`src/mep_rfsoc_sdr/sdr_overlay.py:37`),
-  which needs `LMK04828_245.76.txt` from the image's own copy: one of the two
-  register files is packaged, the other is an untracked dependency on the
-  image.
-
-### Impact
-
-- Uninstalling or upgrading this package can silently break `xrfclk`
-  clocking on the board.
-- `--internal_clock` depends on an image file that this repo does not ship or
-  check.
-
-### Workaround
-
-- Avoid `pip uninstall` on a board image; reinstall over the top.
-- A real fix: ship the register files inside the package
-  (`mep_rfsoc_sdr/clk/`), pass the resolved path to `xrfclk`, and ship the
-  245.76 file too.
-
 ## KB-8: a stale `dist/bitstream-v<version>/` cache can be packaged, and nothing clears it
 
 | | |
@@ -459,7 +294,7 @@ directory.
 ### Impact
 
 Silent packaging of the wrong FPGA image under a correct-looking version
-string, which is the failure KB-5 exists to catch and does not.
+string.
 
 ### Workaround
 
@@ -509,54 +344,79 @@ shows up as a board that does not start streaming after a power cycle.
   unit with the path resolved from `sys.executable` at install time and runs
   `daemon-reload`.
 
-## KB-10: packaging metadata and install-doc hygiene
+## KB-11: the DAC B to ADC C loopback tone can vanish for minutes with no error
 
 | | |
 |---|---|
-| Affects | `pyproject.toml:9` and `:11`, `README.md:23-28`, and the absence of any packaging check in CI |
-| Rate | static; every install reads them |
-| Severity | low |
-| Status | open; found 2026-12-04 |
+| Affects | loopback self-tests (DAC B into ADC C); possibly DAC B's output or ADC C's input in any use |
+| Rate | twice in about 10 hours of loopback measurement, lasting 3 and 30 minutes; one single misplaced reading in a further 1.6 hours |
+| Severity | medium |
+| Status | open; found 2026-12-05; detected by the test runners since 2026-12-05 |
 
 ### Symptom
 
-- `requires-python = ">=3.7"` (`pyproject.toml:9`) is too low: bitstream lookup
-  uses `importlib.resources.files` (`capture_control.py:222`), added in 3.9,
-  and the transitive `pynqmetadata` dependency requires 3.10. A 3.7 or 3.8
-  install resolves and fails at runtime.
-- `ipython` is a hard dependency (`pyproject.toml:11`) though only the IPython
-  handoff in `rfsoc_control` uses it. Resolving the three declared
-  dependencies pulls 40 distributions into the environment
-  (grpcio, grpcio-tools, pydantic, numpy, jsonschema, jedi,
-  `prompt_toolkit`, tqdm, …) on a board that runs two entry points.
-- The README builds twice: `python -m build` writes an sdist and a wheel into
-  `dist/` (`README.md:26`), then `pip install .` (`README.md:27`) builds a
-  second wheel from the tree and installs that one. The artifacts from the
-  first command are never installed, so the wheel you inspected is not the
-  wheel that got installed, and the bitstream staging runs twice.
-- No packaging check exists, so none of KB-5 to KB-10 is caught by a tool.
+During an automated loopback sweep the DAC B tone disappears from the
+receiver's output on input C. The level reads at the noise floor (about
+-107 dBFS against the expected -13 to -20 dBFS), while the board reports TX
+active at the requested carrier and offset, RX streaming, and no error. It
+then comes back by itself, or stays gone until the sweep moves on.
 
-### Measurement (2026-12-04)
+### Measurement (2026-12-05)
 
-- `pip install --dry-run --report` for the three dependencies reports 40
-  distributions.
-- The two README build commands each print their own artifact name; timings on
-  a warm cache: `python -m build` about 7 s, `pip install .` about 3.5 s,
-  both re-running the build hook.
-- `pip install .` always reinstalls a local directory even when the same
-  version is already present, which is why the iterate-on-the-board loop works
-  despite the fixed version string.
+- Old image (bitstream `d27f0c31...`), DAC 983.04 MSPS: the TX baseline's
+  short loopback check lost the tone for 39 of 84 points over 3 minutes.
+  The same points, measured again minutes later, matched the full sweep
+  within 0.70 dB.
+- New image (bitstream `82e74ef9...`), DAC 3932.16 MSPS: in the 7 GHz
+  loopback sweep, direct mode lost the tone from the 2700 MHz carrier on,
+  for 955 of the next 957 points over 30 minutes. A live check right after
+  the sweep read every frequency tried (1000-5000 MHz) correctly in both
+  modes, and a re-run of the 957 points had no dropout.
+- In both cases TX was not stopped or restarted around the loss: the
+  runner only changes the carrier and offset between points.
+- The first lost point of the 30-minute loss (carrier 2700 MHz, offset
+  -25 MHz, the first offset at a new carrier) did not read at the noise
+  floor: the tone was at +25 MHz (-18.5 dBFS in the mirror bin), the
+  previous point's offset. Every later point read at the floor.
+
+### Measurement (2026-12-06)
+
+- New image, DAC 3932.16 MSPS, the 7 GHz loopback sweep repeated after the
+  DAC output-mode change: no loss. One direct-mode point, again the first
+  offset at a new carrier (carrier 150 MHz, offset -25 MHz), found the tone
+  at +25 MHz, the previous point's offset (-14.8 dBFS in the mirror bin,
+  -112 dBFS at -25 MHz). Measured again five times, each straight after the
+  point before it, it read correctly every time.
+
+### Cause
+
+Not known. It is not tied to frequency, receive mode (both modes lost the
+tone in the first case, only direct mode in the second) or image. The
+candidates are the board's DAC B or ADC C path, or the loopback cable and
+its connectors; nothing recorded during the losses separates them. The
+misplaced readings, both at the first offset of a new carrier, suggest that
+a capture can sometimes start before the new TX offset has reached the
+hardware; whether that is the same fault as the losses is not known.
 
 ### Impact
 
-Cosmetic on the current PYNQ image (Python 3.10, `ipython` already present),
-misleading for anyone packaging this for another environment, and the double
-build doubles the blast radius of KB-5 and KB-8.
+Loopback measurements taken during a loss are wrong but look like a deep
+null, so without a check they pass as data. If the cause is the board, a
+real transmission or reception could also stop silently.
 
 ### Workaround
 
-- `requires-python = ">=3.9"` (or `>=3.10` to match the PYNQ image), move
-  `ipython` to an optional-dependencies extra, and drop the `python -m build`
-  line from the README install steps (keep it for release artifacts).
-- Add a packaging check (`twine check`, plus an install-from-sdist smoke test)
-  next to the existing Python unit tests.
+The test runners (`rxperf.py` and `txbase.py` in the hardware-test
+scripts) now check every loopback reading. A reading more than 20 dB below
+the same point in the other receive mode, or below the previous reading,
+triggers a measurement of a reference tone (300 MHz carrier, +5 MHz). If
+the reference is there, the low reading is a real null and is kept. If not,
+the runner restarts TX and measures the reference again: if the tone is
+back it measures the point again, and if not it stops the run with a
+message, leaving the board restored. A low reading whose mirror bin holds a
+tone near the expected level is a misplaced tone: the runner measures the
+point again, and stops if it is misplaced twice. Every check is logged in
+the run's `events.jsonl` (`loopback_check`, `loopback_misplaced`,
+`loopback_lost`, `loopback_recovered`, `loopback_dead`), so the next loss
+will show whether restarting TX clears it, which would point at the board
+rather than the cable.

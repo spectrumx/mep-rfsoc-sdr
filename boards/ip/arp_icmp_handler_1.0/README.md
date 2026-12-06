@@ -111,7 +111,7 @@ IP options, fragments, VLAN-tagged frames and other protocols.
   inside the link share the ADC streams leave free: in the TX chain
   simulation a line-rate flood of 2048-byte requests raises link use from
   82% to 93% with no push-back on the streams. A source that replied
-  without this limit would push back on them (`docs/known_bugs.md` KB-2).
+  without this limit would push back on them.
 - **Echo request size:** up to 2048 bytes per frame (1500-byte MTU pings
   fit); larger requests are dropped and counted.
 - **ICMP checksum:** the request's checksum is not verified; it is updated

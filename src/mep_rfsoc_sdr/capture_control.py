@@ -28,7 +28,7 @@ BITFILE_NAME = "sdr_bitstream.bit"
 LOCK_FILE = os.path.join(os.sep, "var", "lock", "rfsoc.lock")
 
 ADC_SAMPLE_FREQUENCY_MHZ = 1024
-DAC_SAMPLE_FREQUENCY_MHZ = 1024
+DAC_SAMPLE_FREQUENCY_MHZ = 4096
 ADC_DECIMATION = 16
 ADC_IF_MHZ = 1090
 OVERLAY_SETTLE_TIME_S = 5.0
@@ -64,7 +64,8 @@ CAPTURE_MODE_CHOICES = tuple(CAPTURE_MODES)
 DEFAULT_CAPTURE_MODE = "filtered"
 DECIM_GPIO_NAME = "axi_gpio_decim"
 DECIM_GPIO_OUT = 0x0      # channel 1: bit 0 mode (1 = filtered), bit 1 saturation clear
-DECIM_GPIO_STATUS = 0x8   # channel 2: bits 0-3 mode in use A-D, bits 4-7 sticky saturation A-D
+DECIM_GPIO_STATUS = 0x8   # channel 2: bits 0-3 mode in use A-D, bits 4-7 sticky saturation A-D,
+                          # bits 8-9 sticky saturation of the TX interpolators on DAC A, B
 DECIM_MODE_SETTLE_S = 0.05
 ADC_TILES = (0, 2)
 ADC_BLOCKS = (0, 1)
@@ -87,13 +88,20 @@ START_LATENCY_CLOCKS = {
 TX_CHANNEL_CHOICES = ("A", "B", "A,B", "None")
 TX_WAVEFORM_SINE_COS = 1
 TX_BASEBAND_NYQUIST_MHZ = 32.0
-# TX DAC sample rates. 1024 MSPS is the default and the bitstream's nominal
-# rate; nothing changes unless a different rate is requested. 983.04 MSPS
-# (491.52 MHz x 24 / 12, integer-N) is for loopback tests: the function
-# generator's 64 MSPS-design clock then runs at 61.44 MSPS, so its
-# interpolation images (f +- k * 61.44 MHz) no longer land on the receive
-# aliases (f +- k * 64 MHz), and DAC images no longer fold onto the tone.
-TX_DAC_RATE_CHOICES_MHZ = (float(DAC_SAMPLE_FREQUENCY_MHZ), 983.04)
+# TX DAC sample rates (plan .cache/dac-4096msps-interp4-plan.md). The DACs
+# run at 4096 MSPS (491.52 MHz x 25 / 3, the ADCs' VCO): the 64 MSPS function
+# generator feeds the interp4_iq fabric 4x interpolator and the RFDC's 16x,
+# 64x in all (TX_INTERPOLATION). 3932.16 MSPS (491.52 x 24 / 3) is for
+# loopback tests: each tile has its own PLL, so only the DACs move; the
+# generator's 64 MSPS-design clock then runs at 61.44 MSPS, its images
+# (f +- k * 61.44 MHz) no longer land on the receive aliases (f +- k * 64 MHz),
+# and the DAC image (Fs - f) lands 163.84 MHz from the tone instead of on it.
+TX_INTERPOLATION = 64
+TX_DAC_RATE_CHOICES_MHZ = (float(DAC_SAMPLE_FREQUENCY_MHZ), 3932.16)
+# Usable output bands of the DAC's full-Nyquist datapath (PG269 Table 60):
+# 0-0.45 Fs, and 0.55-0.95 Fs with mix-mode (second Nyquist zone).
+# The DAC output mode itself is chosen per carrier in SDROverlay._dac_nyquist_setting.
+TX_BANDS_FS = ((0.0, 0.45), (0.55, 0.95))
 TX_MAX_AMPLITUDE_BINS = 8191
 TX_DEFAULT_PHASE = 0
 TX_DEFAULT_OFFSET = 0
@@ -207,7 +215,18 @@ def status_payload(data):
         "tx_amplitude_bins": data.tx_amplitude_bins,
         "tx_amplitude_configured": data.tx_amplitude_configured,
         "tx_dac_rate_mhz": data.tx_dac_rate_mhz,
+        "tx_band": tx_band(data.tx_center_freq, data.tx_dac_rate_mhz),
     }
+
+
+def tx_band(center_mhz, rate_mhz):
+    """Nyquist zone of the TX carrier and whether it is in a usable DAC band."""
+    if center_mhz is None:
+        return None
+    f = abs(float(center_mhz))
+    zone = int(f // (rate_mhz / 2.0)) + 1
+    in_band = any(lo * rate_mhz <= f <= hi * rate_mhz for lo, hi in TX_BANDS_FS)
+    return {"nyquist_zone": zone, "in_band": in_band}
 
 
 def get_bitfile_path(explicit_path=None):
@@ -387,11 +406,12 @@ def configure_tx_function_generator(channel, tx_offset_mhz, tx_amplitude_q15, da
         tx_offset_hz = int(round(tx_offset_mhz * 1e6))
     else:
         # The generator computes its phase step for a 64 MSPS clock
-        # (lut_waveform_gen CLOCK_FREQUENCY); at rate/16 the tone scales by
-        # rate/1024, so program the offset scaled by the inverse.
-        if abs(tx_offset_mhz) >= rate / 32:
+        # (lut_waveform_gen CLOCK_FREQUENCY); at rate/64 the tone scales by
+        # rate/4096, so program the offset scaled by the inverse.
+        limit = rate / TX_INTERPOLATION / 2
+        if abs(tx_offset_mhz) >= limit:
             raise ValueError(
-                f"TX offset magnitude must be less than {rate / 32:.2f} MHz "
+                f"TX offset magnitude must be less than {limit:.2f} MHz "
                 f"at a {rate:g} MSPS DAC rate"
             )
         tx_offset_hz = int(round(tx_offset_mhz * 1e6 * DAC_SAMPLE_FREQUENCY_MHZ / rate))
@@ -608,6 +628,7 @@ def read_decimator_status(data):
     status = {
         "mode_filtered": {ch: bool(value >> i & 1) for i, ch in enumerate(ALL_CHANNELS)},
         "saturated": {ch: bool(value >> (4 + i) & 1) for i, ch in enumerate(ALL_CHANNELS)},
+        "tx_saturated": {ch: bool(value >> (8 + i) & 1) for i, ch in enumerate(("A", "B"))},
     }
     data.decimator = status
     return status

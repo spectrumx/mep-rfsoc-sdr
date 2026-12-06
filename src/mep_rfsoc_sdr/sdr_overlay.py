@@ -143,7 +143,8 @@ class SDROverlay(Overlay):
         """Reprogram a DAC tile's sample rate (its FIFO stopped meanwhile).
 
         The fabric clock divider is left as built, so the tile's fabric
-        clock scales with the rate (30.72 MHz at 983.04 MSPS).
+        clock scales with the rate (30.72 MHz at 3932.16 MSPS). Each tile has
+        its own PLL: the ADC tiles are not touched.
         """
         dac_tile = self.rfdc.dac_tiles[tile]
         dac_tile.SetupFIFO(False)
@@ -153,20 +154,24 @@ class SDROverlay(Overlay):
     def set_dac_nco(self, f_c_mhz, f_s_mhz, tile, block):
         """Configure an RF-DAC fine mixer to up-convert complex I/Q to ``f_c_mhz``.
 
-        The mirror of ``set_adc_nco``: the C2R mixer output folds through the
-        DAC Nyquist zones with the same alternating spectral orientation, so
-        the NCO sign follows the same rule for a positive baseband offset to
-        land above the carrier (RF = f_c + offset):
+        On the RF-DAC the NyquistZone setting selects the analog output mode
+        (PG269, RF-DAC Nyquist Zone Operation): 1 is normal mode, 2 is
+        mix-mode. It is chosen for the strongest output at the carrier (see
+        ``_dac_nyquist_setting``), not by zone parity as on the ADC.
 
-            odd Nyquist zone  -> negative NCO
-            even Nyquist zone -> positive NCO
+        The NCO sign follows the setting actually written, so a positive
+        baseband offset lands above the carrier (RF = f_c + offset):
 
+            NyquistZone 1 -> negative NCO
+            NyquistZone 2 -> positive NCO
+
+        In zones 1 and 2 this is the same as before the mode rule changed.
         The carrier itself (a DC baseband input) lands on f_c either way.
         """
         f_c_mhz = float(f_c_mhz)
         f_s_mhz = float(f_s_mhz)
         pll_freq = self.LMX_FREQ_MHZ  # LMX output = tile PLL reference
-        nyquist_zone = self._nyquist_zone(f_c_mhz, f_s_mhz)
+        nyquist_zone = self._dac_nyquist_setting(f_c_mhz, f_s_mhz)
         nco_freq_mhz = f_c_mhz if nyquist_zone == 2 else -f_c_mhz
 
         mixer = {
@@ -236,6 +241,23 @@ class SDROverlay(Overlay):
             )
 
         return config
+
+    @staticmethod
+    def _dac_nyquist_setting(f_c_mhz, f_s_mhz):
+        """
+        Return the RF-DAC NyquistZone setting (output mode) for a carrier.
+
+        Normal mode has the zero-order-hold response |sinc(x)|, x = f / Fs,
+        with nulls at every multiple of Fs. Mix-mode has
+        |sin^2(pi x / 2)| / (pi x / 2), with nulls only at multiples of 2 Fs.
+        Their ratio, mix over normal, is |tan(pi x / 2)|, so mix-mode is the
+        stronger exactly for x in [0.5, 1.5) modulo 2: physical zones 2 and 3,
+        6 and 7, ...; normal mode in zones 1, 4, 5, 8, ...
+        """
+        if f_s_mhz <= 0:
+            raise ValueError("Sample rate must be greater than 0 MHz")
+        x = abs(float(f_c_mhz)) / float(f_s_mhz)
+        return 2 if 0.5 <= (x % 2.0) < 1.5 else 1
 
     @staticmethod
     def _nyquist_zone(f_c_mhz, f_s_mhz):

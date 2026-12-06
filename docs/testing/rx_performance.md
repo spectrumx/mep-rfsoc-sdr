@@ -6,9 +6,14 @@ The 4x decimation filter that the image adds is described in
 [the filter design document](../design/decim4_filter.md) and tested in
 [the filter test report](decim4_filter_tests.md). Terms are defined at the
 end. The measurements were made on 2026-12-05 with the 4.096 GSPS image
-(bitstream `d27f0c31...`), in two unattended runs: the main run of 5.3
-hours, 9,869 measurements in all, and a 1.6-hour run of 3,058 measurements
-for the loopback test L1.
+(bitstream `d27f0c31...`), in an unattended run of 5.3 hours and 9,869
+measurements. The loopback test L1, 3,058 measurements, was made on
+2026-12-06 on the image that adds the transmit interpolator (bitstream
+`82e74ef9...`), whose receive chain is unchanged, with the DAC's output
+mode chosen per carrier as described in
+[the interpolation filter design](../design/interp4_filter.md#output-mode);
+its transmit side is described in the
+[transmit performance report](tx_performance.md).
 
 ## Introduction
 
@@ -110,9 +115,9 @@ between modes, or between nearby frequencies, are much more precise.
 | R2 | At the same centres, no input signal (generator off): noise density and an approximate noise figure |
 | R3 | For 70 centres (every 100 MHz), every other input up to 7 GHz that the ADC lands on the tuned signal |
 | R4 | Leakage maps: the whole output spectrum for each input frequency, at a 300 MHz centre (inputs 10-800 MHz in 1 MHz steps) and a 1090 MHz centre (10-2200 MHz in 4 MHz steps) |
-| L1 | Loopback: DAC B into input C, with the DAC at 983.04 MSPS, on R1's grid of 11 offsets around 139 centre frequencies from 100 MHz to 7 GHz: output frequency and sign, level, mirror, spurs |
-| L2 | Loopback leakage map at a 300 MHz centre, DAC tone 10-900 MHz in 2 MHz steps |
-| L3 | The DAC's own products (images, harmonics, interpolation images), measured by retuning the receiver to each |
+| L1 | Loopback: DAC B into input C, with the DAC at 3932.16 MSPS, on R1's grid of 11 offsets around 139 centre frequencies from 100 MHz to 7 GHz: output frequency and sign, level, mirror, spurs |
+| L2 | Loopback leakage map at a 300 MHz centre, DAC tone 10-900 MHz in 2 MHz steps (previous transmit chain) |
+| L3 | The DAC's own products (images, harmonics, interpolation images), measured by retuning the receiver to each (previous transmit chain) |
 | P | A pilot tone on both inputs every 30 minutes, to track drift |
 
 The decimation filter's transition band and alias rejection were measured
@@ -125,8 +130,12 @@ The receiver tunes correctly everywhere tested: at all 1,529 tone
 frequencies in each mode, from 75 MHz to 7.025 GHz, the tone appeared at
 its expected output frequency with the correct sign. The gain is the same
 in both modes, since one ADC and front end serve both. It stays between
--11 and -13 dB per dBm up to 2.7 GHz and then falls, to about -16 dB at
-5 GHz and -23 dB at 7 GHz.
+-11 and -13 dB per dBm up to 2.7 GHz, where a second estimate from the
+DAC loopback agrees within about 1 dB. Above that the generator shows it
+falling, to about -16 dB at 5 GHz and -23 dB at 7 GHz, but the loopback
+estimate stays near -10 to -14 dB up to 5.3 GHz and falls only to about
+-17 dB at 7 GHz. Neither source is calibrated there, so the gain is known
+only to about 4 dB from 2.7 to 5.3 GHz and about 7 dB from 5.3 to 7 GHz.
 
 Filtered mode has about 5 dB less noise at every frequency: its
 approximate noise figure is 27-28 dB up to 2.5 GHz, against 31.5-33 dB in
@@ -160,17 +169,25 @@ opposite output frequency was, and the largest other signal in the output
 band.
 
 For comparison, the board's own DAC B, cabled to input C, played a tone of
-fixed amplitude at the same 1,529 frequencies. The DAC ran at 983.04 MSPS
-rather than its default of 1024 MSPS. Every image a DAC makes lies a whole
-multiple of its sample rate from the tone. At 1024 MSPS that is also the
-rate at which direct mode's ADC samples, so each image folds onto exactly
-the output frequency of the tone, and direct mode reports the sum of the
-DAC's images rather than the tone being tested. At 983.04 MSPS the folded
-images land a multiple of 40.96 MHz away from the tone, so the tone can be
-measured on its own. Normal reception has no DAC in the path, so the choice
-matters only for loopback tests.
+fixed amplitude at the same 1,529 frequencies. The DAC ran at 3932.16 MSPS,
+its self-test rate, rather than its default of 4096 MSPS. Every image a DAC
+makes lies a whole multiple of its sample rate from the tone. At 4096 MSPS
+that is also the rate at which filtered mode's ADC samples, so each image
+would fold onto exactly the output frequency of the tone, and the receiver
+would report the sum of the DAC's images rather than the tone being tested.
+At 3932.16 MSPS the folded images land a multiple of 163.84 MHz away from
+the tone, outside the output band except near the bottom of the range.
+Normal reception has no DAC in the path, so the choice matters only for
+loopback tests.
 
-### Signal generator into input A
+The DAC's output level was measured separately: DAC A, playing at the same
+rate and amplitude into the tinySA used as a spectrum analyzer, every
+25 MHz up to 7 GHz (test T2 of the
+[transmit performance report](tx_performance.md)). The loopback level minus
+that output level gives a second estimate of the gain, independent of the
+generator, if DAC B puts out the same level as DAC A.
+
+### Gain from the generator and from the loopback
 
 ![Gain against input frequency](../img/rxperf_gain.png)
 
@@ -183,23 +200,48 @@ board's input. Above 800 MHz (gray) the generator's level is repeatable but
 not calibrated; dotted lines mark the Nyquist-zone edges (blue every 2048
 MHz, orange every 512 MHz).
 
+The diamonds are the loopback estimate, at the 416 frequencies per mode
+where both the loopback and the analyzer measured, from 75 MHz to 7 GHz.
+Up to 2.7 GHz the two estimates agree: the loopback's reads a median
+0.9 dB higher, with 90% of points within -0.4 to +1.7 dB of the
+generator's, the spread coming from the ripple of the two different
+cables. Above 2.7 GHz they part. The loopback estimate stays between -9.6
+and -13.9 dB per dBm up to 5.3 GHz and then falls, to about -12.4 dB at
+6 GHz and -16.8 dB at 7 GHz, while the generator's falls to about -16 dB at
+4.8 GHz, -19 dB at 6 GHz and -23 dB at 7 GHz. The loopback reads a median
+2.2 dB higher over 2.7-3.8 GHz, 1.9 dB over 3.8-5.3 GHz (at most 4.6 dB)
+and 6.1 dB over 5.3-7 GHz (at most 8.0 dB). Above 2.7 GHz both estimates
+rest on readings that are not calibrated, the generator's output level and
+the analyzer's input level, and they also use different DACs (A and B),
+inputs (A and C) and cables. So above 2.7 GHz the gain, and the noise
+figure computed from it in R2, are uncertain by about 4 dB up to 5.3 GHz
+and about 7 dB above,
+and the receiver may hold its gain to higher frequencies than the generator
+suggests. A power meter at the end of each cable would settle it.
+
 ### DAC loopback into input C
 
 ![Loopback level against tone frequency](../img/rxperf_loopback_gain.png)
 
 Here the level combines the DAC's output and the receiver's gain, so it is
-in dBFS rather than per dBm. The two modes agree within 0.2 dB for 95% of
-the tones, as they do with the generator. Up to 950 MHz the level falls by
-about 4 dB, from -13.3 to -17.5 dBFS; the generator plot above shows the
-receiver flat within 1.5 dB over that range, so the fall is the DAC's.
-Above that, the level drops into a deep null at every multiple of the DAC's
-sample rate (983.04 MHz), where the DAC's output vanishes, and rises into a
-lobe between each pair of nulls. Each lobe is the DAC's image in the next
-two Nyquist zones, and the lobes weaken with frequency, from about -27 dBFS
-at 1.4 GHz to about -42 dBFS at 6.8 GHz; part of that fall is the
-receiver's own gain, which drops by about 11 dB from 2.7 to 7 GHz. Two
-direct-mode tones, at 2560 and 5120 MHz, read 4-5 dB high, for the reason
-given in [Tuning limits](#tuning-limits).
+in dBFS rather than per dBm. The two modes agree within 0.21 dB for 95% of
+the tones, as they do with the generator. Up to the DAC's sample rate the
+tone is the DAC's real output, not an image. Over the DAC's first clean
+band, 0-1769 MHz, the level falls by about 4.5 dB, from -13.1 to -17.6
+dBFS; the generator plot above shows the receiver within about 1.5 dB over
+that range, so most of the fall is the DAC's own roll-off. Through the gap
+between the DAC's clean bands, 1769-2163 MHz, the curve continues smoothly,
+and over the second band, 2163-3736 MHz, where the DAC uses its mix-mode,
+it stays between -17.4 and -19.6 dBFS. The DAC keeps mix-mode through its
+sample rate up to 1.5 times it (5898 MHz), so the curve carries on through
+3932 MHz without a null, to -23.5 dBFS at 4.5 GHz and -29.4 dBFS at
+5.5 GHz, and in normal mode above that falls to -40.5 dBFS at 7 GHz; part
+of that fall is the receiver's own gain, which drops by about 7 dB from 5
+to 7 GHz. Two direct-mode tones, at 2560 and 5120 MHz, read 1 dB low and
+6 dB high. There the tone and its own fold coincide (see
+[Tuning limits](#tuning-limits)) and add with a phase that depends on the
+source, so they can read high or low; the generator's tones read about
+3 dB high there.
 
 ### Gain and noise figure by centre frequency
 
@@ -261,28 +303,34 @@ where a tone's fold lands in the band (see [Tuning limits](#tuning-limits)).
 ![Loopback mirror and SFDR](../img/rxperf_loopback_tone.png)
 
 The panels are as for the generator, with the dotted lines at the DAC's
-Nyquist-zone edges. The mirror readings are again mostly the noise: only 20
-of 1,390 filtered-mode readings and 42 of 1,390 direct-mode readings stand
+Nyquist-zone edges. The mirror readings are again mostly the noise: only 12
+of 1,390 filtered-mode readings and 33 of 1,390 direct-mode readings stand
 more than 6 dB above it (the 139 tones at zero offset, whose mirror is the
-tone itself, are left out). Below 950 MHz they read lower in dBc than with
-the generator, a median -101 dBc in filtered mode and -95 dBc in direct
-mode, only because the DAC tone is about 17 dB stronger. The mirror rises
-toward each multiple of 983.04 MHz because the tone fades into the DAC's
-null while the noise stays the same.
+tone itself, are left out). Over the DAC's first band, 0-1769 MHz, they
+read lower in dBc than with the generator, a median -102 dBc in filtered
+mode and -96 dBc in direct mode, only because the DAC tone is about 17 dB
+stronger. Above 4 GHz the readings rise in dBc as the tone weakens while
+the noise stays the same. The few readings that stand out, up to -43 dBc
+at the 6400 MHz centre in filtered mode and -46 dBc at the 1600 MHz centre
+in direct mode, are other signals that happen to fall at the mirror
+frequency there, not a mirror made by the receiver's digital mixer.
 
-The SFDR here measures the DAC more than the receiver. Every DAC tone comes
-with an image, its reflection about the nearest multiple of 491.52 MHz,
-which lies within 491.52 MHz of the tone and so is often inside the output
-band; depending on frequency it is from about 56 dB weaker than the tone to
-about as strong (see [The DAC's own products](#the-dacs-own-products-l2-l3)).
-Filtered mode's worst SFDR per centre reaches 71 dB below 950 MHz (median
-43 dB) and falls to 0 dB or below near each dotted line, where the image
-comes close to the tone. Direct mode's SFDR is lower everywhere: its ADC
-samples at 1024 MSPS, so it also folds the DAC's other images into the
-band, a multiple of 40.96 MHz from the tone. Below 950 MHz its worst SFDR
-per centre is at most 21 dB (median 6 dB). Above 1 GHz it is mostly
-negative (median -8 dB): there the DAC's strong first-zone output folds into
-the band and outweighs the weaker image being measured.
+The SFDR here measures the receiver and the DAC together, so it is a lower
+bound on the receiver's. Filtered mode's worst SFDR per centre has a median
+of 66 dB over 0-1769 MHz (36.1-70.9 dB) and 57 dB over 2163-3736 MHz
+(31.7-59.8 dB). The lowest values, 36-46 dB at the 100 and 150 MHz
+centres, are the DAC's images at the sample rate and twice it, which
+filtered mode's ADC folds to 163.84 MHz and 327.68 MHz minus the tone
+frequency, inside the output band only near the bottom of the range. Above
+3736 MHz the median falls to 37 dB. It reaches about 0 dB at the 3950 MHz
+centre, where the tone's reflection about the DAC's sample rate, as strong
+as the tone in mix-mode, falls in the output band, and at the 4100 MHz
+centre, filtered mode's own tuning limit near 4096 MHz. Direct mode's SFDR
+is lower everywhere, a median of 35 dB over the first band and 29 dB over
+the second: it falls to 0 dB at centres near each multiple of
+512 MHz, where the tone's own fold lands in the band (see
+[Tuning limits](#tuning-limits)), and between them its 1024 MSPS ADC folds
+the DAC's other images into the band.
 
 ## Noise (R2)
 
@@ -310,7 +358,10 @@ noise density in filtered mode; its dashed curve carries peaks because it
 is measured from the total power, which includes discrete pickup. The
 noise figure is flat at 27-28 dB (filtered) and 31.5-33 dB (direct) up to
 2.5 GHz, then rises because the gain falls while the noise floor stays
-about constant. Small peaks at 4096 MHz (filtered) and at multiples of
+about constant. That rise uses the generator's gain; with the loopback's
+gain estimate instead it would be about 2-4 dB smaller up to 5.3 GHz and
+about 6-7 dB smaller above (see
+[Gain across RF](#gain-across-rf-r1-l1)). Small peaks at 4096 MHz (filtered) and at multiples of
 512 MHz (direct) are the tuning limits, where noise from both sides of the
 fold point adds.
 
@@ -478,12 +529,16 @@ both tiles.
 
 ## The DAC's own products (L2, L3)
 
-**What was tested.** With the DAC at its 983.04 MSPS test rate, the
-receiver was retuned to each of the DAC's expected products, its images
+**What was tested.** These two tests were made in the main run, on the
+previous transmit chain: the DAC at 1024 MSPS or its 983.04 MSPS test rate,
+interpolating 16x from the generator's 64 MSPS with no fabric interpolator.
+The receiver was retuned to each of the DAC's expected products, its images
 around multiples of the DAC rate, its harmonics and its interpolation
 images, to measure them, and a leakage map like R4 was taken with the DAC
-as the source, at a 300 MHz centre. The loopback's level, mirror and SFDR
-are in the two sections above.
+as the source, at a 300 MHz centre. The current DAC's products are
+measured, against this chain, in the
+[transmit performance report](tx_performance.md). The loopback's level,
+mirror and SFDR are in the two sections above.
 
 **How to read the plots.** The first plot shows each DAC product relative
 to its tone, at both DAC rates; filled points are above the measurement
@@ -523,8 +578,14 @@ normal-mode level, which is repeatable but not calibrated. Above 800 MHz
 the generator's own spurs set the measured SFDR. Inputs A and C were
 measured with different sources, so differences between the two tiles and
 between the sources cannot always be separated; a signal splitter feeding
-both from one source would. The clean source reaches only about -18.5 dBm
-(about -30 dBFS), so nothing here tests overload or saturation.
+both from one source would. In an earlier run of the loopback test the
+tone vanished from the receiver for 30 minutes with no error reported
+([KB-11](../known_bugs.md#kb-11-the-dac-b-to-adc-c-loopback-tone-can-vanish-for-minutes-with-no-error)).
+The run used here had no dropout; one direct-mode point (centre 150 MHz,
+offset -25 MHz) found the tone at the previous point's offset, read
+correctly in five repeats, and the report uses the first repeat. The clean
+source reaches only about -18.5 dBm (about -30 dBFS), so nothing here tests
+overload or saturation.
 
 ## Terms
 

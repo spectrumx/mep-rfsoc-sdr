@@ -160,8 +160,8 @@ def add_hardware_arguments(parser):
         "--tx-dac-rate-mhz",
         type=float,
         default=None,
-        help="TX DAC sample rate in MSPS: 1024 (default) or 983.04 (loopback "
-        "tests: moves the DAC's interpolation images off the receive aliases)",
+        help="TX DAC sample rate in MSPS: 4096 (default) or 3932.16 (loopback "
+        "tests: moves the DAC's images off the receive aliases)",
     )
     parser.add_argument(
         "--tx-start",

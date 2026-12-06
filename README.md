@@ -3,6 +3,16 @@ This repository contains a PYNQ overlay which provides SDR functionality for the
 
 The SDR overlay provides flexible software-controlled transmit and receive capability for the RFSoC 4x2 board. Data is transferred to and from the board to a PC over a 10Gbps SFP+ connection, using the QSFP28 connector and a Quad to Single SFP adapter.
 
+The full documentation, including the control interface, the design of the signal-processing blocks, and the receive and transmit test reports, is indexed in [docs/README.md](docs/README.md).
+
+## Contents
+
+- [Required Equipment](#required-equipment)
+- [RFSoC 4x2 Installation Guide](#rfsoc-4x2-installation-guide)
+- [Receiving Data](#receiving-data)
+- [Vivado build guide](#vivado-build-guide)
+- [Documentation](docs/README.md)
+
 ## Required Equipment
 
 - RFSoC 4x2 Development Board

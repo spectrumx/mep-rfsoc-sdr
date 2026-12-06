@@ -37,12 +37,14 @@ class FakeStream:
 
 class FakeGpio:
     """axi_gpio_decim: channel 1 written by software; channel 2 mirrors the
-    decimators (mode in use, sticky saturation)."""
+    decimators (mode in use, sticky saturation) and the TX interpolators
+    (sticky saturation, bits 8-9)."""
 
     def __init__(self, log, follow_mode=True):
         self.log = log
         self.out = 1            # boots in filtered mode
         self.saturated = 0
+        self.tx_saturated = 0
         self.follow_mode = follow_mode
 
     def write(self, offset, value):
@@ -51,11 +53,12 @@ class FakeGpio:
             self.out = value
             if value & 0x2:
                 self.saturated = 0
+                self.tx_saturated = 0
 
     def read(self, offset):
         if offset == cc.DECIM_GPIO_STATUS:
             mode = (self.out & 1) if self.follow_mode else 1
-            return (0xF if mode else 0x0) | (self.saturated << 4)
+            return (0xF if mode else 0x0) | (self.saturated << 4) | (self.tx_saturated << 8)
         return self.out
 
 
@@ -203,10 +206,13 @@ class CaptureModeTests(unittest.TestCase):
         data, ol = make_data()
         cc.apply_capture_mode("filtered", 1090.0, data)
         ol.axi_gpio_decim.saturated = 0b0101
+        ol.axi_gpio_decim.tx_saturated = 0b10
         status = cc.read_decimator_status(data)
         self.assertEqual(status["saturated"], {"A": True, "B": False, "C": True, "D": False})
+        self.assertEqual(status["tx_saturated"], {"A": False, "B": True})
         status = cc.clear_decimator_saturation(data)
         self.assertFalse(any(status["saturated"].values()))
+        self.assertFalse(any(status["tx_saturated"].values()))
         self.assertEqual(ol.axi_gpio_decim.out, 1)
 
     def test_start_labels_count_from_the_pps_edge(self):

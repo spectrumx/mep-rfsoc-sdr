@@ -4,7 +4,17 @@ Triage of the `report_methodology`, `report_drc` and `report_cdc` rows that a
 clean `make build` produces (`mep-sdr.runs/impl_1/step5_reports/`). Each row
 is either accepted with a reason, or points to the item that tracks it.
 
-Baseline build: 2026-12-04, with the RFDC ADCs at a nominal 4.096 GSPS
+Baseline build: 2026-12-05, with the RFDC DACs at 4.096 GSPS (16x, 16
+words, 32 MHz) behind the two `interp4_iq` interpolators, whose saturation
+flags are on `axi_gpio_decim` channel 2 bits 8-9. Timing met (WNS 1.716 ns,
+WHS 0.010 ns). The interpolators run on RFDAC0/2_CLK with 16.7-16.9 ns
+setup slack. Against the 2026-12-04 baseline: CDC-3 (Info) 235 -> 239, the
+interpolators' four `xpm_cdc_single` synchronizers (saturation clear in,
+saturation status out); MTBF UNDEFINED rows 484 -> 486 (their two status
+synchronizers, as the decimators'); the two clear synchronizers are
+> 1.8e+308 years. Every methodology and DRC count unchanged.
+
+Previous baseline build: 2026-12-04, with the RFDC ADCs at a nominal 4.096 GSPS
 (8 words, 32 MHz), the four `decim4_iq` decimators and `axi_gpio_decim`.
 Timing met (WNS 1.063 ns, WHS 0.010 ns). The worst path is still in the
 10G TX clock (`axis_data_fifo_C`, 86% routing). The decimators run on
@@ -55,7 +65,7 @@ rule or a higher count needs triage before release.
 | TIMING-24 | 48 | H3b | XPM `set_max_delay -datapath_only` constraints (FIFOs, handshakes and Gray-code counters) overridden by the `-setup` false paths in `constraints.xdc`. 40 before the ARP resolver; the 8 added are clk_pl_0 to and from the TX clock (see above). |
 | TIMING-9 | 1 | F6 | Remaining adc_to_udp_stream crossings; see below. |
 | CDC-1, CDC-13 | 1172, 128 | F6 | Almost all in adc_to_udp_stream; see below. CDC-13 was 192 before the header address fields moved to the TX clock. |
-| `UNDEFINED` MTBF | 484 rows | H8 | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers: 98 rows `arp_icmp_handler_0`, 34-39 per stream, 58 XXV, 160 RFDC, 8 decimator status (mode and saturation read-back). Worst finite MTBF 6.9e+80 years (`adc_to_udp_stream_A/capture_enable_sync`). The decimators' mode and clear synchronizers are > 1.8e+308 years. Previous baselines: 472 rows, 1.8e+78 years; 475 rows, 4.59e+80 years; 424 rows, 1.56e+87 years. |
+| `UNDEFINED` MTBF | 486 rows | H8 | Vivado reports `ZERO*` toggle rates on status and handshake synchronizers: 98 rows `arp_icmp_handler_0`, 34-39 per stream, 58 XXV, 160 RFDC, 8 decimator status (mode and saturation read-back), 2 interpolator saturation status. Worst finite MTBF 6.9e+80 years (`adc_to_udp_stream_A/capture_enable_sync`). The decimators' mode and clear synchronizers and the interpolators' clear synchronizers are > 1.8e+308 years. Previous baselines: 472 rows, 1.8e+78 years; 475 rows, 4.59e+80 years; 424 rows, 1.56e+87 years. |
 
 Cleared by the 2026-11-30 fixes: TIMING-17 (512, H1), TIMING-28 (4, H3a),
 TIMING-10 (1) and CDC-2 (4) (`ASYNC_REG`), and the adc_to_udp_stream CDC-10

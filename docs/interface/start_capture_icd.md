@@ -43,14 +43,14 @@ Commands are published to `rfsoc/command` as JSON objects with two fields:
 | `set` | `freq_IF <freq_mhz>` | Retune the ADC NCO on all four tile/block pairs to the RF frequency `freq_mhz` (non-negative; the NCO sign follows the Nyquist zone), update sample rate metadata, and update frequency metadata. Frequency is rounded to kHz precision. |
 | `set` | `capture_mode <filtered\|direct>` | Switch the ADC capture mode (see "Capture modes" below). Only while `state_RX` is `inactive`. Reconfigures both ADC tiles and the decimators, retunes the NCOs for the new ADC rate, and checks the read-back; on failure `state` is `error` and RX stays in reset. Bitstreams without decimators accept `direct` only. |
 | `set` | `channel <ch_list>` | Set active channels to a comma-separated list (e.g., `A,B,C,D`). Resets all channels after updating the channel set. |
-| `set` | `tx_center_freq <mhz>` | Set the TX DAC RFDC mixer/NCO center frequency on all TX channels. |
+| `set` | `tx_center_freq <mhz>` | Set the TX DAC RFDC mixer/NCO center frequency on all TX channels. Clean output needs a carrier in a usable band of the 4096 MSPS DAC: 0-1843 MHz, or 2253-3891 MHz (second Nyquist zone, mix-mode); other carriers are allowed (the output is then a DAC image) and `tx_band` reports where the carrier lies. |
 | `set` | `tx_offset_freq <mhz>` | Set the TX function-generator baseband offset frequency. Magnitude must be less than 32 MHz. |
 | `set` | `tx_amplitude <bins>` | Set the TX waveform peak amplitude in DAC bins (0..8191). |
-| `set` | `tx_dac_rate <msps>` | TX DAC sample rate: `1024` (default) or `983.04`. Only with TX stopped. For loopback tests: at 983.04 the function generator's images (spaced 61.44 MHz) no longer land on the receive aliases (spaced 64 MHz). The TX offset limit becomes +-30.72 MHz; the offset is compensated so the tone stays where it is set. Startup option `--tx-dac-rate-mhz`. |
+| `set` | `tx_dac_rate <msps>` | TX DAC sample rate: `4096` (default) or `3932.16`. Only with TX stopped. The 64 MSPS function generator feeds a fabric 4x interpolator and the RFDC's 16x (64x in all). For loopback tests: at 3932.16 the DAC's image (Fs - f) lands 163.84 MHz from the tone in the 4096 MSPS receiver instead of on it, and the generator's images (spaced 61.44 MHz) no longer land on the receive aliases (spaced 64 MHz). Only the DAC tiles' PLLs change; the ADCs are not touched. The TX offset limit becomes +-30.72 MHz; the offset is compensated so the tone stays where it is set. Startup option `--tx-dac-rate-mhz`. |
 | `set` | `tx_channel <ch_list>` | Set TX DAC channel(s): `A`, `B`, or `A,B`. Affects subsequent `tx_center_freq`, `tx_offset_freq`, and `tx_amplitude` commands. |
 | `set` | `dst_ip <a.b.c.d>` | Set the destination IPv4 address of the UDP streams (on the interface's subnet). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
 | `set` | `src_ip <a.b.c.d>` | Set the 10G interface's IPv4 address (stream source, ARP and ping). Only while `state_RX` is `inactive`. The destination is resolved again by ARP. |
-| `clear_saturation` | — | Clear the decimators' sticky saturation flags (`decimator.saturated`). Bitstreams with decimators only. |
+| `clear_saturation` | — | Clear the decimators' and TX interpolators' sticky saturation flags (`decimator.saturated`, `decimator.tx_saturated`). Bitstreams with decimators only. |
 | `get` | `tlm` | Request the current status telemetry to be published to `rfsoc/status`. `status`, `network`, `src_ip` and `dst_ip` do the same. |
 
 ## Status Telemetry
@@ -71,12 +71,13 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `channels` | string[] | List of currently active channel identifiers (e.g., `["A", "B"]`). |
 | `capture_mode` | string | `filtered` or `direct` (see "Capture modes"). Always `direct` on bitstreams without decimators. |
 | `adc_sample_rate_mhz` | number | ADC sample rate of the current mode: 4096 (filtered) or 1024 (direct). `f_s` is 64 MSPS in both. |
-| `decimator` | object \| null | Decimator read-back, or `null` if the bitstream has no decimators: `mode_filtered` and `saturated`, each per channel (`A`..`D`) booleans. `saturated` is sticky until `clear_saturation`. |
+| `decimator` | object \| null | Decimator read-back, or `null` if the bitstream has no decimators: `mode_filtered` and `saturated`, each per channel (`A`..`D`) booleans, and `tx_saturated` per DAC channel (`A`, `B`) for the TX interpolators. `saturated` and `tx_saturated` are sticky until `clear_saturation`. A full-scale tone never sets `tx_saturated` while it runs steadily, but TX start, stop and offset changes clip briefly in the interpolator and set it (measured at amplitudes 7000 and 8000), so send `clear_saturation` after the TX settings settle to watch the steady signal. |
 | `tx_channels` | string[] | Currently active TX channel identifiers (e.g., `["A"]`). |
 | `tx_center_freq` | number \| null | TX DAC NCO center frequency in MHz, or `null` if not set. |
 | `tx_offset_freq` | number | TX function-generator baseband offset frequency in MHz. |
 | `tx_amplitude_bins` | integer | TX waveform peak amplitude in DAC bins (0..8191). |
-| `tx_dac_rate_mhz` | number | TX DAC sample rate in MSPS (1024 unless set otherwise). |
+| `tx_dac_rate_mhz` | number | TX DAC sample rate in MSPS (4096 unless set otherwise). |
+| `tx_band` | object \| null | Where `tx_center_freq` lies for the DAC: `nyquist_zone` (1, 2, ...) and `in_band` (inside 0-0.45 Fs or 0.55-0.95 Fs); `null` if no center is set. |
 
 ### `pps_sync` object
 

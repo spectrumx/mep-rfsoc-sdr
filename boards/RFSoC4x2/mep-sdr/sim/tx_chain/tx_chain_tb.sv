@@ -596,8 +596,8 @@ module tx_chain_tb #(
         // The saturated source is a bound no host reaches: the real handler
         // holds one reply at a time and the round-robin switch passes it
         // once per scan, so it is checked in REPLY_MODE 1. With the
-        // saturated source T3 push-back is reported, not failed
-        // (docs/known_bugs.md KB-2); every other check holds.
+        // saturated source T3 push-back is reported, not failed; every
+        // other check holds.
         if (total_push != 0 && NUM_SI == 5 && REPLY_MODE == 2)
             $display("TX_CHAIN_LIMIT T3 saturated replies push back on the streams: %0d cycles",
                      total_push);

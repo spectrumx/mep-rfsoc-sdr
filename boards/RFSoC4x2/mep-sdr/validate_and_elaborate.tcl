@@ -428,7 +428,7 @@ foreach ch {A B C D} {
 set gpio [get_bd_cells -quiet axi_gpio_decim]
 record_check [expr {[llength $gpio] == 1}] "one axi_gpio_decim"
 if {[llength $gpio] == 1} {
-    foreach {param want} {C_IS_DUAL 1 C_ALL_OUTPUTS 1 C_GPIO_WIDTH 2 C_ALL_INPUTS_2 1 C_GPIO2_WIDTH 8} {
+    foreach {param want} {C_IS_DUAL 1 C_ALL_OUTPUTS 1 C_GPIO_WIDTH 2 C_ALL_INPUTS_2 1 C_GPIO2_WIDTH 10} {
         set have [get_property CONFIG.$param $gpio]
         record_check [expr {$have == $want}] "axi_gpio_decim $param = $want (is $have)"
     }
@@ -449,8 +449,9 @@ record_check [lists_equal [pin_paths_on_net [net_of decim_mode_bit/Dout]] \
     "the mode bit drives all four decimators and nothing else"
 record_check [lists_equal [pin_paths_on_net [net_of decim_sat_clear_bit/Dout]] \
     [list decim4_A/sat_clear decim4_B/sat_clear decim4_C/sat_clear \
-          decim4_D/sat_clear decim_sat_clear_bit/Dout]] \
-    "the saturation clear drives all four decimators and nothing else"
+          decim4_D/sat_clear interp4_A/sat_clear interp4_B/sat_clear \
+          decim_sat_clear_bit/Dout]] \
+    "the saturation clear drives the four decimators and two interpolators and nothing else"
 set i 0
 foreach what {mode_status sat_status} {
     foreach ch {A B C D} {
@@ -460,9 +461,53 @@ foreach what {mode_status sat_status} {
         incr i
     }
 }
-record_check [expr {[get_property CONFIG.NUM_PORTS [get_bd_cells decim_status]] == 8 &&
+foreach {ch i} {A 8 B 9} {
+    record_check [expr {[net_of interp4_$ch/sat_status] ne "" &&
+                        [net_of interp4_$ch/sat_status] eq [net_of decim_status/In$i]}] \
+                 "interp4_$ch/sat_status is GPIO channel 2 bit $i"
+}
+record_check [expr {[get_property CONFIG.NUM_PORTS [get_bd_cells decim_status]] == 10 &&
                     [net_of decim_status/dout] eq [net_of axi_gpio_decim/gpio2_io_i]}] \
-             "decim_status (8 bits) is GPIO channel 2"
+             "decim_status (10 bits) is GPIO channel 2"
+
+puts "\n--- 8c. RFDC DACs at 4.096 GSPS and interp4_iq interpolators ---"
+# Plan .cache/dac-4096msps-interp4-plan.md sections 3-5: each DAC tile runs
+# at 4.096 GSPS from the 491.52 MHz reference (VCO 12288, divider 3) with
+# 16x interpolation, 16 words per beat and a 32 MHz stream clock; one
+# interp4_iq per channel sits between its function_gen_to_dac and the RFDC.
+foreach t {0 2} {
+    foreach {param want} [list Sampling_Rate 4.096 Refclk_Freq 491.520 Fabric_Freq 32.000 Outclk_Freq 32.000] {
+        set have [get_property CONFIG.DAC${t}_${param} [get_bd_cells rfdc]]
+        record_check [expr {$have == $want}] "rfdc DAC${t}_${param} = $want (is $have)"
+    }
+    set w [get_property CONFIG.DAC_Data_Width${t}0 [get_bd_cells rfdc]]
+    set n [get_property CONFIG.DAC_Interpolation_Mode${t}0 [get_bd_cells rfdc]]
+    set m [get_property CONFIG.DAC_Mode${t}0 [get_bd_cells rfdc]]
+    record_check [expr {$w == 16 && $n == 16 && $m == 0}] \
+                 "rfdc DAC ${t}0: 16 words, 16x, full-Nyquist datapath (is $w words, ${n}x, mode $m)"
+}
+foreach {ch t s} {A 2 s20_axis B 0 s00_axis} {
+    set cell [get_bd_cells -quiet interp4_$ch]
+    record_check [expr {[llength $cell] == 1 &&
+                        [get_property VLNV $cell] eq "user.org:user:interp4_iq:1.0"}] \
+                 "interp4_$ch is user.org:user:interp4_iq:1.0"
+    record_check [lists_equal [intf_peers function_gen_to_dac_$ch/M00_AXIS] [list interp4_$ch/S_AXIS]] \
+                 "function_gen_to_dac_$ch/M00_AXIS feeds only interp4_$ch/S_AXIS"
+    record_check [lists_equal [intf_peers interp4_$ch/M_AXIS] [list rfdc/$s]] \
+                 "interp4_$ch/M_AXIS feeds only rfdc/$s"
+    record_check [expr {[net_of interp4_$ch/aclk] ne "" &&
+                        [net_of interp4_$ch/aclk] eq [net_of rfdc/clk_dac$t] &&
+                        [net_of interp4_$ch/aclk] eq [net_of rfdc/s${t}_axis_aclk] &&
+                        [net_of interp4_$ch/aclk] eq [net_of function_gen_to_dac_$ch/m00_axis_aclk]}] \
+                 "interp4_$ch/aclk is clk_dac$t, the RFDC DAC tile $t stream clock and the generator clock"
+    record_check [expr {[net_of interp4_$ch/aresetn] ne "" &&
+                        [net_of interp4_$ch/aresetn] eq [net_of rfdc/s${t}_axis_aresetn] &&
+                        [net_of interp4_$ch/aresetn] eq [net_of function_gen_to_dac_$ch/m00_axis_aresetn]}] \
+                 "interp4_$ch/aresetn is the DAC tile $t stream reset"
+    record_check [expr {[net_of interp4_$ch/ctrl_clk] ne "" &&
+                        [net_of interp4_$ch/ctrl_clk] eq [net_of axi_gpio_decim/s_axi_aclk]}] \
+                 "interp4_$ch/ctrl_clk is the GPIO clock"
+}
 
 puts "\n--- 9. Output products, wrapper, and RTL elaboration ---"
 set target_result [catch {generate_target all [get_files $bd_file]} \

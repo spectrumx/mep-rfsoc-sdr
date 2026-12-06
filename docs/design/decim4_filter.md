@@ -149,16 +149,13 @@ reference, with fractional mode off (read back from the tiles):
 |---|---|---|---|
 | ADC, filtered | 4096 MSPS | 491.52 x 25 = 12288 MHz | 3 |
 | ADC, direct | 1024 MSPS | 12288 MHz | 12 |
-| DAC (default) | 1024 MSPS | 12288 MHz | 12 |
-| DAC (test rate) | 983.04 MSPS | 491.52 x 24 = 11796.48 MHz | 12 |
+| DAC (default) | 4096 MSPS | 12288 MHz | 3 |
+| DAC (test rate) | 3932.16 MSPS | 491.52 x 24 = 11796.48 MHz | 3 |
 
 The 32 MHz fabric clocks are exact divisions as well.
 
-The DAC also has an optional 983.04 MSPS rate, for loopback tests only. At
-that rate its fabric clock runs at 30.72 MHz and the function generator at
-61.44 MSPS. Software scales the generator's frequency register by
-1024 / 983.04, so the tone stays where it is set, and the TX offset limit
-becomes +-30.72 MHz. No bitstream change is needed, and the default
-(1024 MSPS) leaves everything exactly as before. The
+The DACs run at 4096 MSPS behind a fabric 4x interpolator, with a
+3932.16 MSPS rate for loopback tests; see
+[the 4x interpolation filter stage](interp4_filter.md). The
 [filter test report](../testing/decim4_filter_tests.md) explains why the
-tests need it.
+loopback tests need a rate that is not a multiple of the ADC's.
