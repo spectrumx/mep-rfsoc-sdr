@@ -19,7 +19,7 @@ the model bit for bit.
 | Unit simulation (xsim) | bit-exact with the model on impulses in every lane, DC, a step, tones, saturation patterns, flush gaps of 1, 2, 17, 18 and 300 beats, dropouts, bypass and mode changes, and 1,282,411 random beats (about 10 million samples per rail); restart after reset at exactly 17 + 9 clocks |
 | Post-synthesis simulation | the same vectors on the synthesized netlist, bit-exact |
 | Formal proofs (SymbiYosys) | output-valid timing equals an independent flush and latency reference for every input pattern; rounding and saturation correct for every 40-bit input; direct mode an exact bypass |
-| Build | timing met (the decimators have about 20 ns of slack at 31.25 ns); `make validate` passes all 134 checks |
+| Build | timing met (the decimators have about 20 ns of slack at 31.25 ns); `make validate` passes with no failures |
 
 ## Loopback tests with the board's own DAC
 

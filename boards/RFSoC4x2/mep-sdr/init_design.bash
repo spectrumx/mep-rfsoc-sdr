@@ -1,49 +1,82 @@
 #!/bin/bash
+# Create the mep-sdr Vivado project and, with --build, build the bitstream.
+# Run from boards/RFSoC4x2/mep-sdr with Vivado 2024.1's settings64.sh sourced:
+#
+#   ./init_design.bash            create the project
+#   ./init_design.bash --build    create the project, then synthesize,
+#                                 implement and write the bitstream
+#   ./init_design.bash --clean    remove the project files and logs only
+#
+# The project is created in place (mep-sdr.xpr, mep-sdr.runs/, ...). If one
+# already exists, the script asks before removing it; `make project` and
+# `make build` run `make clean` first, so they do not ask.
+#
+# The 10G interface addresses come from MEP_ETH_MAC, MEP_ETH_IP and
+# MEP_ETH_DST_IP (defaults and checks in eth_addr.tcl).
+set -euo pipefail
 
-# Function to clean up project files
+cd "$(dirname "$0")"
+
+PROJECT_NAME="mep-sdr"
+
+# Remove the project files and Vivado logs
 cleanup_project() {
-    if ls mep-sdr.* 1> /dev/null 2>&1; then
-        echo "Removing existing mep-sdr files"
-        rm -rf mep-sdr.*
-    fi
-    
-    # Remove Vivado log files
-    if ls *.jou *.log 1> /dev/null 2>&1; then
-        echo "Removing Vivado log files"
-        rm *.jou *.log *.str
-    fi
-    
+    echo "Removing existing ${PROJECT_NAME} project files"
+    rm -rf "${PROJECT_NAME}".*
+    echo "Removing Vivado log files"
+    rm -f ./*.jou ./*.log ./*.str
     echo "Project cleanup completed"
 }
 
-# Parse command line arguments
-if [ "$1" = "--clean" ] || [ "$1" = "-c" ]; then
-    echo "Clean mode: Removing project files only"
-    cleanup_project
-    exit 0
-fi
+project_exists() {
+    compgen -G "${PROJECT_NAME}.*" > /dev/null
+}
 
-# Show usage if help is requested
-if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+usage() {
     echo "Usage: $0 [OPTIONS]"
     echo ""
     echo "Options:"
-    echo "  --clean, -c    Remove existing project files without creating new project"
-    echo "  --build, -b    Create project and run build process (synthesis, implementation, bitstream)"
+    echo "  --clean, -c    Remove existing project files without creating a new project"
+    echo "  --build, -b    Create the project and run the build (synthesis, implementation, bitstream)"
     echo "  --help, -h     Show this help message"
     echo ""
-    echo "Default behavior: Remove existing project files (with confirmation) and create new project"
-    exit 0
+    echo "Default: remove an existing project (after confirmation) and create a new one"
+}
+
+BUILD_MODE=false
+case "${1:-}" in
+    --clean|-c)
+        echo "Clean mode: removing project files only"
+        cleanup_project
+        exit 0
+        ;;
+    --help|-h)
+        usage
+        exit 0
+        ;;
+    --build|-b)
+        BUILD_MODE=true
+        ;;
+    "")
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if ! command -v vivado > /dev/null; then
+    echo "ERROR: vivado not found; source /tools/Xilinx/Vivado/2024.1/settings64.sh first" >&2
+    exit 1
 fi
 
-# Default behavior: Check if mep-sdr directory already exists
-if [ -d "mep-sdr" ]; then
-    echo "WARNING: This will delete all existing project files in the mep-sdr directory."
+# An existing project must be removed before create_project can run
+if project_exists; then
+    echo "WARNING: this deletes the existing ${PROJECT_NAME} project, including its build results."
     echo ""
     read -p "Do you want to continue? [Y/n]: " -n 1 -r
     echo ""
-    
-    # Default to Y if user just presses Enter
+    # Default to Y if the user just presses Enter
     if [[ $REPLY =~ ^[Yy]$ ]] || [[ -z $REPLY ]]; then
         cleanup_project
     else
@@ -51,23 +84,13 @@ if [ -d "mep-sdr" ]; then
     fi
 fi
 
-# Check if build flag is provided
-BUILD_MODE=false
-if [ "$1" = "--build" ] || [ "$1" = "-b" ]; then
-    BUILD_MODE=true
-fi
-
-# Run Vivado to create the project
 echo "Creating Vivado project"
 vivado -mode batch -source init_design.tcl -notrace -nojournal -nolog
 
-# Check if build mode is requested
 if [ "$BUILD_MODE" = true ]; then
     echo "Starting build process (synthesis, implementation, and bitstream generation)"
     vivado -mode batch -source build_design.tcl -notrace -nojournal -nolog
     echo "Build process completed successfully"
 else
-    echo "Project initialization completed successfully. You can now open the project with: vivado mep-sdr.xpr"
+    echo "Project initialization completed successfully. You can now open the project with: vivado ${PROJECT_NAME}.xpr"
 fi
-
-

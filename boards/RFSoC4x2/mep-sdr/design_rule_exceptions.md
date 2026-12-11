@@ -14,8 +14,10 @@ is not listed, or a count that is higher, needs triage before release.
 
 ## Reference build
 
-2026-12-09: timing met (WNS 1.269 ns, WHS 0.011 ns). The worst setup path is
-inside `axis_data_fifo_B` (Xilinx IP) on the 10G TX clock, 88% routing.
+2026-12-11, built with `make build` as the README describes: timing met
+(WNS 1.732 ns, WHS 0.009 ns). The worst setup path runs from the XXV
+Ethernet RX core into the `arp_icmp_handler_0` IP checksum on the 10G RX
+clock, 66% routing.
 
 ## Accepted
 
@@ -27,8 +29,12 @@ inside `axis_data_fifo_B` (Xilinx IP) on the 10G TX clock, 88% routing.
 | RTSTAT-10 | 1 (39 nets) | AXI downsizer FIFO (Xilinx IP) | Unused IP outputs with no loads. |
 | CDC-10 | 2 | `proc_sys_reset_0`, `rst_307M2` (Xilinx IP) | Reset outputs of the Xilinx reset IP; reset synchronization is that IP's job. |
 | DPOP-3 | 48 | `decim4_*/u_rail_*`, one per FIR2 and FIR1a output adder (8 rails x 6) | Vivado builds each sum as a DSP cascade whose last stage feeds the fabric `sum_r` register instead of PREG. The path has about 20 ns of slack at 31.25 ns, so the suggested extra pipelining buys nothing. |
+| CDC-3 | 239 | Every two-flop and XPM synchronizer of a single bit | Informational: a 1-bit crossing through an `ASYNC_REG` synchronizer, the correct structure. |
+| CDC-9 | 22 | `xxv_ethernet_0` reset synchronizers (Xilinx IP) | Informational: an asynchronous reset through an `ASYNC_REG` synchronizer, the correct structure. |
+| CDC-6 | 10 | `xxv_ethernet_0` configuration registers: packet length limits, inter-packet gap, test-pattern seeds (Xilinx IP) | Multi-bit values synchronized bit by bit inside vendor IP; they are written only during setup and are static while the link runs. |
+| CDC-15 | 1522 | Data words of the XPM async FIFOs and handshakes: 230 to 276 per `adc_to_udp_stream` instance, 99 per `function_gen_to_dac`, 66 in the RFDC | The destination captures each word only when the handshake or FIFO says it is stable, so the data needs no synchronizer of its own. |
 | CDC-11 | 8 | `axi_gpio_decim` channel 1 bits to the `xpm_cdc_single` synchronizers in the four decimators (mode and saturation clear) | One quasi-static GPIO flop fanning out to four independent synchronizers in two tile clocks. Software changes the mode only with the streams stopped, and each decimator reports the mode it uses back on GPIO channel 2. |
-| `UNDEFINED` MTBF | 476 rows | Status and handshake synchronizers: 98 `arp_icmp_handler_0`, 34 per stream, 58 XXV, 160 RFDC, 8 decimator status (mode and saturation read-back), 2 interpolator saturation status | Vivado assumes a zero toggle rate (`ZERO*`) on these inputs and cannot compute an MTBF. Every synchronizer with a computed MTBF is above 1.5e+76 years (worst: `adc_to_udp_stream_B/capture_enable_sync`); the decimators' mode and clear and the interpolators' clear synchronizers are above 1.8e+308 years. |
+| `UNDEFINED` MTBF | 476 rows | Status and handshake synchronizers: 98 `arp_icmp_handler_0`, 34 per stream, 58 XXV, 160 RFDC, 8 decimator status (mode and saturation read-back), 2 interpolator saturation status | Vivado assumes a zero toggle rate (`ZERO*`) on these inputs and cannot compute an MTBF. The overall MTBF of all 1,212 synchronizers is 2.4e+83 years; the decimators' mode and clear and the interpolators' clear synchronizers are above 1.8e+308 years. |
 | (log) | 1 | `No full run available 2` | Printed by `report_synchronizer_mtbf`; informational. |
 
 ## Open

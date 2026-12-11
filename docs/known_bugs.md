@@ -489,7 +489,7 @@ late, corrupting packet contents without an error.
 
 ### Measurement
 
-`report_cdc` on the 2026-12-09 build. The reports count endpoints, not
+`report_cdc` on the 2026-12-11 build. The reports count endpoints, not
 distinct crossings: one unsynchronized signal reaches several hundred
 endpoints per instance because the select drives both FIFO write enables and
 the first-sample timestamp capture.
@@ -530,7 +530,7 @@ of the old and new value in that field.
 
 ### Measurement
 
-`report_cdc` on the 2026-12-09 build; the six connections are marked
+`report_cdc` on the 2026-12-11 build; the six connections are marked
 "unsynchronized (S00)" in the top level.
 
 ### Cause
@@ -611,7 +611,7 @@ Methodology rows in every build; timing is met.
 
 ### Measurement
 
-`report_methodology` on the 2026-12-09 build.
+`report_methodology` on the 2026-12-11 build.
 
 ### Cause
 

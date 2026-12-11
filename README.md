@@ -98,25 +98,41 @@ Initialize and build the Vivado project:
 
 ```bash
 cd boards/RFSoC4x2/mep-sdr
-init_design.bash --build
+make build
 ```
+
+`make build` removes any existing project and build results (`make clean`),
+then runs `./init_design.bash --build`, which creates the project and runs
+synthesis, implementation and bitstream generation. Running
+`./init_design.bash --build` directly does the same, but asks before removing
+an existing project. The bitstream is written to
+`mep-sdr.runs/impl_1/block_design_wrapper.bit`, and the timing, CDC, MTBF,
+methodology and DRC reports to `mep-sdr.runs/impl_1/post_route_reports/`;
+compare them with the
+[design rule exceptions](boards/RFSoC4x2/mep-sdr/design_rule_exceptions.md).
+`make help` lists the other targets.
+
 The 10G interface's MAC is fixed in the image (default `02:4d:45:50:00:01`), and
 the interface and destination IPv4 addresses get their reset values from the
 build (defaults `192.168.4.99` and `192.168.4.1`). Override them when the
 project is created; every board on one LAN needs its own MAC:
 
 ```bash
-MEP_ETH_MAC=02:4d:45:50:00:02 MEP_ETH_IP=192.168.4.98 init_design.bash --build
-# or, with the Makefile:
 make build ETH_MAC=02:4d:45:50:00:02 ETH_IP=192.168.4.98 ETH_DST_IP=192.168.4.1
+# or, with the script:
+MEP_ETH_MAC=02:4d:45:50:00:02 MEP_ETH_IP=192.168.4.98 ./init_design.bash --build
 ```
 
 The defaults and the checks (unicast MAC, valid host addresses) are in
 `boards/RFSoC4x2/mep-sdr/eth_addr.tcl`; the values used are printed in the
 build log and readable from the `arp_icmp_handler_0` registers.
 
-To only initialize the project, run init_design.bash without the build flag. This will create the Vivado project and instantiate the block design. The block design can then be manually opened in Vivado.
+To only create the project, run `make project` (or `./init_design.bash`
+without `--build`). This creates the Vivado project and instantiates the block
+design, which can then be opened in Vivado:
 
 ```bash
-vivado mep-sdr.xdc
+vivado mep-sdr.xpr
 ```
+
+`make clean` removes the project and its build results.

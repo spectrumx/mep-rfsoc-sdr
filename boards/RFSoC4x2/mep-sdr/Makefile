@@ -34,8 +34,8 @@ endif
 help:
 	@echo "Usage:"
 	@echo "  make clean    Remove generated Vivado project files and logs"
-	@echo "  make project  Clean and recreate the Vivado project"
-	@echo "  make build    Clean, recreate the Vivado project, then run synthesis/implementation/bitstream Tcl"
+	@echo "  make project  Clean and recreate the Vivado project (./init_design.bash)"
+	@echo "  make build    Clean, recreate the project and build the bitstream (./init_design.bash --build)"
 	@echo "  make validate Run the functional-reset connectivity and RTL validation"
 	@echo "  make report-mtbf Generate the synchronizer MTBF report from impl_1"
 	@echo "  make release  Copy generated bitstream and handoff files into src/bitstream"
@@ -56,15 +56,13 @@ clean:
 	@rm -f $(VIVADO_LOG_GLOBS)
 	@echo "Project cleanup completed"
 
+# Both run init_design.bash, the same script the README's manual steps use,
+# after `make clean` so that it does not ask before removing the old project.
 project: clean
-	@echo "Creating Vivado project"
-	@$(VIVADO) $(VIVADO_FLAGS) -source init_design.tcl
-	@echo "Project initialization completed successfully. You can now open the project with: vivado $(PROJECT_NAME).xpr"
+	@./init_design.bash
 
-build: project
-	@echo "Starting build process (synthesis, implementation, and bitstream generation)"
-	@$(VIVADO) $(VIVADO_FLAGS) -source build_design.tcl
-	@echo "Build process completed successfully"
+build: clean
+	@./init_design.bash --build
 
 validate: $(PROJECT_NAME).xpr
 	@echo "Running functional-reset connectivity and RTL validation"
