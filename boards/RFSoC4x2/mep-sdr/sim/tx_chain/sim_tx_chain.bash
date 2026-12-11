@@ -63,7 +63,7 @@ fi
 
 # With five inputs the real handler is compiled in for the REPLY_MODE=1 runs.
 if [[ "${NUM_SI}" == "5" && -z "${TX_CHAIN_EXTRA_SRCS:-}" ]]; then
-  H="${PROJECT_ROOT}/boards/ip/arp_icmp_handler_1.0/hdl"
+  H="${PROJECT_ROOT}/boards/ip/arp_icmp_handler/hdl"
   TX_CHAIN_EXTRA_SRCS="${H}/inet_csum.v,${H}/arp_icmp_handler_rx.v,${H}/arp_icmp_handler_tx.v,${H}/arp_icmp_handler_arp.v,${H}/arp_icmp_handler_txmux.v,${H}/arp_icmp_handler_regs.v,${H}/arp_icmp_handler.v"
 fi
 

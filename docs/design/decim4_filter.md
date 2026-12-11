@@ -1,13 +1,15 @@
 # 4x decimation filter stage (`decim4_iq`)
 
-The RFDC's ADCs can run at 4096 MSPS instead of 1024 MSPS. A 4x decimator
-in the FPGA fabric then brings each channel back to the same 64 MSPS I/Q
-stream as before. Everything after the decimator is unchanged: the
+The RFDC's ADCs sample at 4096 MSPS, and the RFDC's own 16x decimation
+brings each channel to 256 MSPS. A 4x decimator in the FPGA fabric then
+reduces it to the 64 MSPS I/Q stream that everything after it expects: the
 combiners, subset converters, `adc_to_udp_stream`, packets and headers. A
-runtime capture mode selects either this filtered path or the original
-direct path. The IP lives in `boards/ip/decim4_iq_1.0/`; its README lists
-the source files and checks. Test results are in
-[the filter test report](../testing/decim4_filter_tests.md).
+runtime capture mode selects either this filtered path or the direct path,
+in which the ADCs sample at 1024 MSPS and the decimator passes the RFDC's
+64 MSPS output straight through. The IP lives in
+`boards/ip/decim4_iq/`; its README lists the source files and checks.
+Test results are in [the filter test
+report](../testing/decim4_filter_tests.md).
 
 ## Signal path
 

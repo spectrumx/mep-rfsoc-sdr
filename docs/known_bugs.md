@@ -3,8 +3,8 @@
 Open problems found on hardware, accepted design limits found in
 simulation, and test-setup limitations, that are not fixed in this branch. Each entry gives the symptom,
 how it was measured, what is known about the cause, and the workaround.
-IP-level errata for `adc_to_udp_stream` are in
-`boards/ip/adc_to_udp_stream_1.0/ERRATA.md`.
+IP-level errata for `adc_to_udp_stream` are in the Errata section of its
+[README](../boards/ip/adc_to_udp_stream/README.md#errata).
 
 KB-6, KB-8 and KB-9 are packaging and install issues, all low severity. Two
 deliberate properties of the install flow are not tracked here: the build
@@ -26,9 +26,14 @@ unlikely configuration rather than captured data.
 | [KB-4](#kb-4-the-first-packet-of-a-pps-aligned-start-begins-with-2-zero-and-14-stale-samples) | Medium | The first packet of a PPS-aligned start begins with 2 zero samples, and in direct mode 14 stale ones; every start. |
 | [KB-3](#kb-3-start-timestamps-are-one-second-high-if-the-pps-edge-is-not-on-the-system-second) | Medium | Start timestamps are one second high if the PPS edge is not on the system second; seen on the test bench, not expected when deployed. |
 | [KB-11](#kb-11-the-dac-b-to-adc-c-loopback-tone-can-vanish-for-minutes-with-no-error) | Medium | The loopback tone can vanish from the receiver for minutes with no error; seen twice in self-tests, cause unknown; the test runners now detect it. |
+| [KB-13](#kb-13-the-adc_to_udp_stream-ping-pong-select-crosses-clock-domains-without-a-synchronizer) | Medium | The `adc_to_udp_stream` ping-pong select crosses clock domains without a synchronizer; latent, never seen to fail. |
 | [KB-8](#kb-8-a-stale-distbitstream-vversion-cache-can-be-packaged-and-nothing-clears-it) | Low | A stale bitstream cache in `dist/` can be packaged, and nothing clears it. |
 | [KB-9](#kb-9-the-systemd-unit-is-linked-in-by-hand-and-points-into-a-venv) | Low | The systemd unit is linked in by hand and points into a virtual environment. |
 | [KB-6](#kb-6-installed-wheels-have-no-mep_rfsoc_sdr__version__) | Low | Installed wheels have no `mep_rfsoc_sdr.__version__`. |
+| [KB-12](#kb-12-the-radio-headers-samples_per_adc_clock-field-is-always-0) | Low | The radio header's `samples_per_adc_clock` field is always 0 instead of 2. |
+| [KB-14](#kb-14-the-packet-builder-reads-six-axi-written-header-fields-without-a-synchronizer) | Low | Six AXI-written header fields reach the packet builder without a synchronizer; a retune while streaming can mislabel one packet. |
+| [KB-15](#kb-15-the-pps-start-path-uses-a-synchronizer-on-the-wrong-clock-and-a-single-flop-input) | Low | The PPS start path uses a synchronizer on the wrong clock and a single-flop PPS input. |
+| [KB-16](#kb-16-clock-and-timing-constraint-warnings-in-the-board-design) | Low | Clock and timing-constraint warnings in every build; timing is met. |
 
 ## KB-1: synced starts can skew ADC tiles 0 and 2 by one clock
 
@@ -420,3 +425,210 @@ the run's `events.jsonl` (`loopback_check`, `loopback_misplaced`,
 `loopback_lost`, `loopback_recovered`, `loopback_dead`), so the next loss
 will show whether restarting TX clears it, which would point at the board
 rather than the cable.
+
+## KB-12: the radio header's `samples_per_adc_clock` field is always 0
+
+| | |
+|---|---|
+| Affects | radio header byte 39 (`RfPktHeader.samples_per_adc_clock`), every packet of `adc_to_udp_stream` |
+| Size | the field reads 0; the design takes 2 samples per ADC clock (`SAMPLES_PER_ADC_CLOCK = 2` in `capture_control.py`) |
+| Rate | always |
+| Severity | low |
+| Status | open; found 2026-12-09 |
+
+### Symptom
+
+Byte 39 of the 64-byte radio header (frame byte 81) is always 0. The
+`RfPktHeader` struct in the HDL banner defines it as
+`uint8_t samples_per_adc_clock`, and the design produces two samples per
+ADC fabric clock, so a receiver that reads the field gets 0 instead of 2.
+
+### Measurement (2026-12-09)
+
+- The new unit testbench `sim_adc_to_udp_stream_header.bash` builds the
+  header independently from the struct. Every other header byte matches over
+  4000 random headers; byte 81 is 0 where the struct gives 2, so the testbench
+  skips that byte with a reference to this entry.
+- In the RTL before the refactor, `samples_per_adc_clock` was a register set
+  to 2 but never used, and `radio_header[39]` was assigned the constant 0
+  (`adc_to_udp_stream_v1_0.v` at commit 2fa1058 and on `origin/main`). The
+  refactored `adc_to_udp_stream_header.v` keeps the same 0.
+
+### Cause
+
+The header byte is hard-wired to 0 instead of the field's value.
+
+### Impact
+
+None known: the service computes sample timing with its own constant, and no
+receiver in this repository reads the field. A receiver that relies on it to
+convert `first_sample_adc_clock` or `pps_adc_clock` to sample counts gets a
+wrong (zero) scale.
+
+### Workaround
+
+Use 2 samples per ADC clock on the receiving side. A fix sends the constant
+in `adc_to_udp_stream_header.v` and re-enables the byte in the header
+testbench.
+
+## KB-13: the `adc_to_udp_stream` ping-pong select crosses clock domains without a synchronizer
+
+| | |
+|---|---|
+| Affects | each `adc_to_udp_stream` instance: the ping-pong FIFO select and fill detect |
+| Size | most of the 1172 CDC-1 and 112 CDC-13 rows, and the TIMING-9 row, of a full build ([design rule exceptions](../boards/RFSoC4x2/mep-sdr/design_rule_exceptions.md)) |
+| Rate | no failure seen in simulation or on hardware |
+| Severity | medium (latent) |
+| Status | open |
+
+### Symptom
+
+None observed. The risk is a metastable or late-arriving select bit, which
+could write a beat to the wrong FIFO or start a packet one fill early or
+late, corrupting packet contents without an error.
+
+### Measurement
+
+`report_cdc` on the 2026-12-09 build. The reports count endpoints, not
+distinct crossings: one unsynchronized signal reaches several hundred
+endpoints per instance because the select drives both FIFO write enables and
+the first-sample timestamp capture.
+
+### Cause
+
+`buffer_select` in `adc_to_udp_stream_capture` (S01 clock) combines FIFO 0's
+S01 `prog_full` with `fifo_0_full_reg`, a register of `adc_to_udp_stream_tx`
+on the M00 clock. The M00 side in turn reads both FIFOs' `prog_full` flags and
+`buffer_select` directly. The top level marks each of these connections
+"unsynchronized".
+
+### Impact
+
+None known. If the select resolves late, one fill can get a beat more or less
+than the other, which shifts the payload and its first-sample timestamp.
+
+### Workaround
+
+None needed so far. A synchronizer alone does not fix it, because the exact
+switch cycle sets how many beats each fill gets: the select needs a redesign
+in which each side decides from its own side of the FIFOs.
+
+## KB-14: the packet builder reads six AXI-written header fields without a synchronizer
+
+| | |
+|---|---|
+| Affects | `adc_to_udp_stream` header fields `udp_src_port`, `udp_dst_port`, `frequency_idx`, `sample_rate_numerator`, `sample_rate_denominator` and `sample_idx_offset` |
+| Size | part of the CDC-1, CDC-13 and TIMING-9 rows shared with KB-13 |
+| Rate | only for a packet built while software writes one of these registers; a retune (`freq_IF`) or a `freq_metadata` or sample-rate change while streaming does this |
+| Severity | low |
+| Status | open |
+
+### Symptom
+
+A packet sent while one of these registers is being written can carry a mix
+of the old and new value in that field.
+
+### Measurement
+
+`report_cdc` on the 2026-12-09 build; the six connections are marked
+"unsynchronized (S00)" in the top level.
+
+### Cause
+
+The registers are written on the AXI (S00) clock, and
+`adc_to_udp_stream_header` snapshots them on the M00 clock once per packet
+with no synchronizer or handshake. (The Ethernet and IP addresses do not
+cross: they come from `arp_icmp_handler_0` on the M00 clock.)
+
+### Impact
+
+The service writes `FREQUENCY_IDX` and `SAMPLE_RATE_NUMERATOR` on every
+retune and metadata change, without stopping the stream; it writes
+`SAMPLE_IDX_OFFSET` only with the stream stopped, and leaves the UDP port
+registers at their reset values. A packet
+built during one of those writes can carry a wrong frequency or sample rate
+in its header; the packets before and after it are correct. Not seen on
+hardware. Separately from the crossing, the 64-bit fields are written as two
+32-bit registers, so a packet between the two writes carries half of each
+value.
+
+### Workaround
+
+Stop the stream before changing frequency or sample-rate metadata, or ignore
+the header of the first packet after a change. A fix sends the fields through
+a handshake, or captures a snapshot in S00 at packet start.
+
+## KB-15: the PPS start path uses a synchronizer on the wrong clock and a single-flop input
+
+| | |
+|---|---|
+| Affects | `adc_to_udp_stream` next-PPS start: `pps_detect_sync` and the `pps_comp` input |
+| Size | at most a clock of timing shift in when the start is detected or cleared |
+| Rate | not measured |
+| Severity | low |
+| Status | open; needs a hardware PPS-alignment check before changing |
+
+### Symptom
+
+None observed. The start and its CTRL clear may shift by a clock relative to
+a fully synchronized design.
+
+### Measurement
+
+Design review; these connections add no rule rows of their own to the
+post-route reports.
+
+### Cause
+
+- `pps_detect_sync` is clocked by `m00_axis_aclk`, but its output is used in
+  the AXI (S00) register block.
+- The raw `pps_comp` input is edge-detected in `adc_to_udp_stream_capture`
+  after a single register stage, not a two-flop synchronizer.
+
+### Impact
+
+A small, possibly varying offset in the PPS-aligned start. Changing either
+connection can move the start by a clock, so a fix needs a hardware check of
+PPS alignment.
+
+### Workaround
+
+None needed so far.
+
+## KB-16: clock and timing-constraint warnings in the board design
+
+| | |
+|---|---|
+| Affects | board clocking and constraints (`constraints.xdc`, clock wizard, AJ13 PPS input) |
+| Size | PLCK-58 (1), CLKC-56 (1), TIMING-4 (1), TIMING-27 (1), TIMING-24 (48) |
+| Rate | every build |
+| Severity | low |
+| Status | open |
+
+### Symptom
+
+Methodology rows in every build; timing is met.
+
+### Measurement
+
+`report_methodology` on the 2026-12-09 build.
+
+### Cause
+
+- PLCK-58: the AJ13 PPS input drives a legacy BUFG, kept while the legacy PPS
+  capture path uses it.
+- CLKC-56: the clock wizard is fed by the PS PL clock BUFG without a LOC.
+- TIMING-4, TIMING-27: the clock wizard's input is defined as a primary clock.
+- TIMING-24: the XPM `set_max_delay -datapath_only` constraints on the FIFOs,
+  handshakes and Gray-code counters are overridden by the `-setup` false
+  paths in `constraints.xdc`, so those crossings' data paths are not timed.
+
+### Impact
+
+None seen. The overridden XPM constraints mean a crossing's data path delay
+is not bounded by timing analysis.
+
+### Workaround
+
+None needed. A fix removes the overriding false paths and corrects the clock
+definitions, followed by a full build and a review of the reports.

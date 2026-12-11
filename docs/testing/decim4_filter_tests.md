@@ -57,7 +57,7 @@ Moving the DAC to 983.04 MSPS breaks the relationship. Its images then fall
 2.56 MHz times k away from the aliases, where a fine FFT resolves them, and
 nothing folds onto the tone. Normal reception has no DAC in the path, so
 this affects only loopback testing. The rate is an opt-in setting
-(`set tx_dac_rate`); the default is unchanged.
+(`set tx_dac_rate`), not the default.
 
 ### Transition band
 
@@ -139,8 +139,8 @@ gray band marks samples 0-1; the red band marks samples 2-15 in direct mode.
 In filtered mode the first packet fits the continuous tone from sample 2
 on: the flush leaves no transient. In both modes samples 0 and 1 of the
 first packet are zero, and in direct mode samples 2 to 15 come from a
-different moment. The image from before this change behaves exactly like
-direct mode, so the problem predates the filter; it is tracked as KB-4 in
+different moment. The 1024 MSPS image without the filter behaves exactly
+like direct mode, so the problem does not come from the filter; it is tracked as KB-4 in
 [known bugs](../known_bugs.md).
 
 ### Cross-tile alignment
@@ -214,7 +214,7 @@ lines are the noise in the same bandwidth.
 for each mode. The markers are measurements against the tone's distance
 from the centre: circles for tones above the centre, squares for tones
 below it, filled for filtered mode and open for direct mode; green
-triangles are direct mode on the image from before this change. Points
+triangles are direct mode on the 1024 MSPS image without the filter. Points
 that sit in a flat band near -90 dBc are at the measurement floor: the
 generator's clean output tops out near -18.5 dBm, so the floor here is
 higher than the 983.04 MSPS loopback test's -104 dBc.

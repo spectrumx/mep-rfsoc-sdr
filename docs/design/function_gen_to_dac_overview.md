@@ -2,7 +2,7 @@
 
 ## RFDC DAC Connection Overview
 
-`function_gen_to_dac_1.0` is packaged as a Vivado block-design IP that is controlled over AXI4-Lite and produces a 64 MSPS I/Q stream for an RF-DAC. Since the 4.096 GSPS TX image it no longer drives the RFDC directly: an `interp4_iq` 4x interpolator ([design](interp4_filter.md)) sits between the generator and each RFDC DAC input. The generator itself is unchanged.
+`function_gen_to_dac` is packaged as a Vivado block-design IP that is controlled over AXI4-Lite and produces a 64 MSPS I/Q stream for an RF-DAC. It does not drive the RFDC directly: an `interp4_iq` 4x interpolator ([design](interp4_filter.md)) sits between the generator and each RFDC DAC input.
 
 | Setting | Value |
 |---|---|
@@ -19,7 +19,7 @@
 
 Rate and stream implications:
 
-- Generator complex sample rate: `4096 MSPS / 64 = 64 MSPS`, as before.
+- Generator complex sample rate: `4096 MSPS / 64 = 64 MSPS`.
 - Generator stream: 4 signed 16-bit words per beat (2 interleaved I/Q pairs), `m00_axis_tdata` 64 bits, 32 MHz beat clock.
 - RFDC stream: 16 words per beat (8 I/Q pairs), 256 bits, the same 32 MHz clock (the DAC tile's clock out, Fs / 128).
 - The stream is continuous sample data, not a packet interface. Packet-only ports are intentionally absent: no `tlast`, no `tkeep`, no `tuser`.
@@ -27,7 +27,7 @@ Rate and stream implications:
 
 ## Beat Map
 
-The active word order is `I0, Q0, I1, Q1`. Each word is a signed two's-complement RF-DAC word. RF-DAC 14-bit sample values are saturated to `[-8192,+8191]`, then MSB-aligned into the 16-bit stream word by shifting left two bits.
+The word order is `I0, Q0, I1, Q1`. Each word is a signed two's-complement RF-DAC word. RF-DAC 14-bit sample values are saturated to `[-8192,+8191]`, then MSB-aligned into the 16-bit stream word by shifting left two bits.
 
 ```text
 8-byte RFDC DAC AXI4-Stream beat map
@@ -54,16 +54,16 @@ Representative RF-DAC word values:
 - Negative one: `-1 -> 16'hfffc`
 - Minimum negative RF-DAC code: `-8192 -> 16'h8000`
 
-## Current HDL Structure
+## HDL Structure
 
-The top-level module is `hdl/function_gen_to_dac_v1.0.v`.
+The top-level module is `hdl/function_gen_to_dac.v`.
 
 Interfaces:
 
 - `S00_AXI`: 32-bit AXI4-Lite slave register interface.
 - `M00_AXIS`: AXI4-Stream master intended to feed the RFDC DAC-side stream path.
 
-Active stream constants:
+Stream constants:
 
 - `C_M00_AXIS_TDATA_WIDTH = 64`
 - `WORDS_PER_BEAT = 4`
@@ -75,7 +75,7 @@ The HDL instantiates two `lut_waveform_gen` lanes. The second lane advances by o
 
 ## Register Map
 
-The current HDL and package metadata use conventional 32-bit word-aligned byte offsets.
+The registers use conventional 32-bit word-aligned byte offsets.
 
 | Offset | Register | Use |
 |---:|---|---|
@@ -86,7 +86,7 @@ The current HDL and package metadata use conventional 32-bit word-aligned byte o
 | `0x10` | `OFFSET` | Signed 14-bit RF-DAC code in bits `[13:0]`; used as I in DC mode, with Q set to zero. |
 | `0x14` | `ENABLE` | Bit 0 enables stream output. |
 
-Configuration registers are written in `s00_axi_aclk` and transferred to the DAC clock domain with a request/acknowledge CDC bundle. The V4.4 simulation checkpoint fixed the publish/coalescing path so same-cycle writes are not lost when a prior request is pending.
+Configuration registers are written in `s00_axi_aclk` and transferred to the DAC clock domain with a request/acknowledge CDC bundle. One transfer is in flight at a time. Writes that arrive while a transfer is pending, including one in the same cycle, are collected and sent as the next transfer, so no write is lost.
 
 ## Package Metadata
 
@@ -100,13 +100,7 @@ The IP package exports:
 - `M00_AXIS_CLK.FREQ_HZ = 32000000`
 - Fixed model parameter `C_M00_AXIS_TDATA_WIDTH = 64`
 
-## Verification State
+## Verification
 
-The migrated IP has these saved checkpoints:
-
-- `hdl/sim_lut_waveform_gen_results.txt`: standalone LUT simulation passed at 64 MSPS.
-- `hdl/v4_4_results.txt`: top-level simulation passed at 64-bit stream width, 4 words per beat, 2 complex samples per beat, 32 MHz AXIS, and 64 MSPS logical rate.
-- `hdl/v5_3_results.txt`: RFDC connectivity simulation passed with `I0,Q0,I1,Q1` decoding and no packet-only stream ports.
-- `v6_5_results.txt`: Vivado package validation found the IP in the catalog, created a BD cell, and confirmed `M00_AXIS` metadata and `m00_axis_tdata[63:0]`.
-
-Future agents should treat `freq_migration.md` as the active checklist until it is closed.
+The generator's simulations and IP package check are described in its
+[README](../../boards/ip/function_gen_to_dac/README.md#verification).

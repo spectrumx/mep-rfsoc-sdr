@@ -4,7 +4,7 @@ The controller coordinates the RFDC tile-0 and tile-2 stream resets so both
 tiles start on the same PPS edge. It boots in bypass, where the controlled
 resets follow their base resets and the design behaves like the legacy one.
 
-Register map (``boards/ip/pps_sync_ctrl_1.0/README.md``):
+Register map (``boards/ip/pps_sync_ctrl/README.md``):
 
 ==========  ==================  ======  ==========================================
 Offset      Register            Access  Fields

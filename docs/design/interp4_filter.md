@@ -1,10 +1,9 @@
 # 4x interpolation filter stage (`interp4_iq`)
 
-The RFDC's DACs run at 4096 MSPS instead of 1024 MSPS. A 4x interpolator
-in the FPGA fabric takes the function generator's 64 MSPS I/Q stream up to
-256 MSPS, and the RFDC's own 16x interpolation takes it the rest of the
-way. The generator is unchanged. The IP lives in
-`boards/ip/interp4_iq_1.0/`; its README lists the source files and checks.
+The RFDC's DACs run at 4096 MSPS. A 4x interpolator in the FPGA fabric
+takes the function generator's 64 MSPS I/Q stream up to 256 MSPS, and the
+RFDC's own 16x interpolation takes it the rest of the way. The IP lives in
+`boards/ip/interp4_iq/`; its README lists the source files and checks.
 It is the transmit counterpart of the
 [4x decimation filter stage](decim4_filter.md) and uses the same two AMD
 filters in the opposite order. Its measured performance on hardware is in
@@ -39,7 +38,7 @@ candidates are 12288 / M:
 |---|---|---|---|
 | 1 | 12288 | 192 | above the DAC's 10 GS/s maximum |
 | 2 | 6144 | 96 | RFDC 24x; its clock output is 48 MHz, so the 32 MHz stream clock would need an MMCM |
-| 3 | **4096** | **64** | **chosen**: RFDC 16x as before, 16 words at 32 MHz, the tile's own clock output |
+| 3 | **4096** | **64** | **chosen**: RFDC 16x, 16 words at 32 MHz, the tile's own clock output |
 | 4 | 3072 | 48 | RFDC 12x, MMCM |
 
 8192 MSPS would need M = 1.5 or a reference divider of 3, which the IP

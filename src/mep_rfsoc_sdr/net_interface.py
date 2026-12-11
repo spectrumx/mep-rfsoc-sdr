@@ -5,7 +5,7 @@ address and the destination IPv4 address, finds the destination's MAC by
 ARP, and drives all four to the UDP streams. The streams send nothing while
 the destination is unresolved; they never broadcast.
 
-Register map (``boards/ip/arp_icmp_handler_1.0/README.md``):
+Register map (``boards/ip/arp_icmp_handler/README.md``):
 
 ==========  ================  ======  ========================================
 Offset      Register          Access  Fields

@@ -143,9 +143,9 @@ known start latency in ADC clocks for the capture mode and start type:
 For a synced start the first packet satisfies
 `sample_idx - (epoch_s + 1) * f_s == 2 * (first_sample_adc_clock - pps_adc_clock)`.
 The legacy gate jitters by one clock (21 or 22), so its labels can be 2
-samples late. Earlier software labelled the first delivered sample with the
-PPS second itself (no `2 * L`); receivers that corrected with the header clock
-fields must stop doing so. `capture` (immediate) still starts at 0. The
+samples late. The label already includes the start latency, so receivers
+must not correct it again with the header clock fields. `capture`
+(immediate) starts at 0. The
 converter and filter group delay (290 ns direct, 342 ns filtered) is not
 included.
 
@@ -185,7 +185,7 @@ address and ICMP echo requests (ping) sent to it.
   set, and a later start command retries.
 - **Ignored:** broadcast pings, IP options and fragments, and requests that
   arrive while a reply is pending (one reply at a time; see
-  `boards/ip/arp_icmp_handler_1.0/README.md` for the register map, counters
+  `boards/ip/arp_icmp_handler/README.md` for the register map, counters
   and limits).
 - **Security:** like any ARP client, the FPGA believes the first host on the
   LAN that answers for the destination IP. Use a dedicated link or VLAN
