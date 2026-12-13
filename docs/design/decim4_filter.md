@@ -32,12 +32,12 @@ that channel's combiner. Channel D uses m00/m01 and C uses m02/m03 on tile
 | RFDC | 16x, 8 read words per clock, clock divider code 5 | 16x, 2 read words per clock, divider code 3 |
 | Fabric | FIR2 + FIR1a, 4x, 17-beat start flush | lanes 0-1 passed straight through |
 | Output | 64 MSPS I/Q, 2 samples per 32 MHz clock | same |
-| Synced start latency | 37 ADC clocks | 11 ADC clocks |
+| Synced start latency | 35 ADC clocks | 9 ADC clocks |
 
 The RFDC tile clock is 32 MHz in both modes, so nothing downstream changes.
 The bitstream's nominal RFDC configuration is filtered mode. Software
 switches modes at runtime with `--capture-mode` at startup or MQTT
-`set capture_mode` (see [the ICD](../interface/start_capture_icd.md)). A
+`set capture_mode` (see [the ICD](../interface/mqtt_control_interface.md)). A
 switch takes about 0.5 s and is refused while RX is running.
 
 The software runs the change as one sequence (`apply_capture_mode`). It
@@ -90,8 +90,8 @@ output lanes 2 and 6 is what makes the flush 17 beats; lanes 0 and 4 would
 need 18.
 
 The pipeline adds 9 clocks. A synced start's first sample comes 17 + 9 = 26
-clocks after the RFDC's first valid beat, 37 clocks after the PPS latch in
-total. The filter's group delay is 69 input samples (269.5 ns, 17.25 output
+clocks after the RFDC's first valid beat, 35 clocks after the tile clock
+edge that takes the PPS edge in total. The filter's group delay is 69 input samples (269.5 ns, 17.25 output
 samples); with the RFDC's stages, the whole filtered chain delays a signal
 by 342 ns, against 290 ns for the direct chain.
 
@@ -136,11 +136,12 @@ Status telemetry carries `capture_mode`, `adc_sample_rate_mhz` and
 ## Sample labels
 
 The `sample_idx` of a PPS-aligned capture counts samples from the PPS edge.
-At the start, software writes the offset `(t + 1) * f_s + 2 * L`, where `L`
-is 37 (filtered, synced start), 11 (direct, synced start) or 22 (legacy
-gate, either mode). The first packet then satisfies
-`sample_idx - (t + 1) * f_s == 2 * (first_sample_adc_clock - pps_adc_clock)`.
-The [ICD](../interface/start_capture_icd.md) gives the details.
+At the start, software writes the offset `(t + 1) * f_s + 2 * L` plus, for a
+synced start, the measured time from the PPS edge to the tile clock edge that
+takes it. `L` is 35 (filtered, synced start), 9 (direct, synced start) or 22
+(legacy gate, either mode). The
+[MQTT control interface](../interface/mqtt_control_interface.md#sample-labels)
+gives the formula and the timing of each step.
 
 ## Clocks
 

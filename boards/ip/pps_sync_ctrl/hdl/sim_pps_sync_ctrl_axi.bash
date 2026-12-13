@@ -45,8 +45,11 @@ echo "SIM COMMAND: ${SCRIPT_DIR}/sim_pps_sync_ctrl_axi.bash"
 xvlog -sv \
   "${GLBL_V}" \
   "${XPM_CDC_SV}" \
+  "${SCRIPT_DIR}/pps_sync_ctrl_edge.v" \
   "${SCRIPT_DIR}/pps_sync_ctrl_tile.v" \
   "${SCRIPT_DIR}/pps_sync_ctrl.v" \
+  "${SCRIPT_DIR}/pps_sync_ctrl_status_cdc.v" \
+  "${SCRIPT_DIR}/pps_sync_ctrl_mmcm_reset.v" \
   "${SCRIPT_DIR}/pps_sync_ctrl_axi.v" \
   "${SCRIPT_DIR}/pps_sync_ctrl_axi_tb.sv"
 

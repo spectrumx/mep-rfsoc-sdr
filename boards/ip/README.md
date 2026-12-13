@@ -147,8 +147,7 @@ check_sim_log "${WORK}/xsim.log" '^<IP>_SIM_PASS$'
    build, and a review of the post-route reports against
    [design rule exceptions](../RFSoC4x2/mep-sdr/design_rule_exceptions.md).
 
-`pps_sync_ctrl` predates this template: its README has no Files or
-Verification section and it has no package check.
+`pps_sync_ctrl` has no package check yet.
 
 ## IP checks
 

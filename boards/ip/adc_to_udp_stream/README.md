@@ -5,7 +5,7 @@ channel's `axis_subset_converter` (S01, 64-bit I/Q beats on the RFDC tile
 clock) and its `axis_data_fifo` in front of the 10G switch and MAC (M00, on
 the Ethernet TX clock). Software controls it over AXI4-Lite (S00); the
 Ethernet and IPv4 addresses come from `arp_icmp_handler`. Interface and
-labels: [Control service ICD](../../../docs/interface/start_capture_icd.md).
+labels: [Control service ICD](../../../docs/interface/mqtt_control_interface.md).
 
 - **Packets:** each packet carries 4096 16-bit words (2048 complex
   samples) from one ping-pong FIFO fill, behind Ethernet, IPv4, UDP and a
@@ -15,7 +15,8 @@ labels: [Control service ICD](../../../docs/interface/start_capture_icd.md).
   sample format, first-sample and PPS ADC clock counts).
 - **Capture start:** `CTRL` bit 0 (`user_reset`) holds the stream in reset;
   clearing it starts capture at once. Setting bit 1 (`enable_next_pps`)
-  with bit 0 starts capture on the next PPS edge (`pps_comp`), after which
+  with bit 0 starts capture on the next PPS edge (`pps_tile`, the tile's
+  PPS strobe from `pps_sync_ctrl`, synchronous to the S01 clock), after which
   the IP clears both bits.
 - **Addresses:** taken from the `src_mac`, `src_ip`, `dst_ip`, `dst_mac`
   and `dst_valid` ports when each packet's header is built; a packet built

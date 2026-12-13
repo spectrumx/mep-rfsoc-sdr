@@ -100,9 +100,9 @@ if {[llength $rfdc_cell] > 0} {
     }
 }
 
-# pps_comp_in
-puts "=== pps_comp_in ==="
-set pc_port [get_bd_ports -quiet pps_comp_in]
+# pps_in
+puts "=== pps_in ==="
+set pc_port [get_bd_ports -quiet pps_in]
 if {[llength $pc_port] > 0} {
     set pc_port [lindex $pc_port 0]
     set pc_nets [get_bd_nets -of_objects $pc_port -quiet]
@@ -119,8 +119,7 @@ if {[llength $pc_port] > 0} {
     }
 }
 
-# There is no separate AH13 PPS input. The pps_comp_in listing
-# above must include both util_ds_buf_0/BUFG_I and pps_sync_ctrl_0/pps_async.
+# The pps_in listing above must show only pps_sync_ctrl_0/pps_async.
 
 # Address segments
 puts "=== Address segments ==="

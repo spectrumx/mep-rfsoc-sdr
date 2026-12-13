@@ -23,6 +23,34 @@ else:
     from . import net_interface as net
 
 
+# ---------------------------------------------------------------------------
+# PPS timing calibration values
+#
+# Measured on an RFSoC 4x2 with the PPS split to the PPS input (J7) and to
+# ADC D, so the PPS edge can be found in the sample stream; method and
+# results in docs/testing/pps_performance.md. Measure them again after any
+# change to the PPS input, the RFDC configuration, the decimators or the
+# stream path.
+#
+# PPS connector to the PPS detector's first sampling edge: the LMV7235
+# comparator (75-150 ns), the route to the detector, and half a 3.906 ns
+# detector step for where the edge falls before the first sampling edge.
+# A datasheet estimate: its error is part of ADC_TO_STREAM_SAMPLES below.
+PPS_INPUT_DELAY_NS = 101.95
+# Samples from the ADC input to the stream, by capture mode: the converter,
+# the RFDC's decimation filters and interface, and in filtered mode the
+# fabric decimator. Synced start labels subtract it, so that index
+# n * f_s is the sample taken at the PPS edge at the connector. The latency
+# is fixed while the tiles stay locked but moves by up to 0.8 samples at
+# each tile start-up (boot, mode change, retune); the values are the means
+# over 20 start-ups in each mode (2026-12-21).
+ADC_TO_STREAM_SAMPLES = {
+    "filtered": 61.1,
+    "direct": 62.7,
+}
+# ---------------------------------------------------------------------------
+
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BITFILE_NAME = "sdr_bitstream.bit"
 LOCK_FILE = os.path.join(os.sep, "var", "lock", "rfsoc.lock")
@@ -33,6 +61,8 @@ ADC_DECIMATION = 16
 ADC_IF_MHZ = 1090
 OVERLAY_SETTLE_TIME_S = 5.0
 PPS_SYNC_ARM_TIMEOUT_S = 0.1
+# Time allowed for a PPS edge after a PPS phase adjust (one second plus margin)
+PPS_PHASE_SETTLE_S = 2.5
 
 ALL_CHANNELS = ("A", "B", "C", "D")
 
@@ -70,20 +100,33 @@ DECIM_MODE_SETTLE_S = 0.05
 ADC_TILES = (0, 2)
 ADC_BLOCKS = (0, 1)
 
-# PPS-to-first-sample latency in ADC fabric clocks (2 samples each), by
-# capture mode and start type, added to the start label so sample_idx counts
-# samples from the PPS edge. Synced: 11 clocks through
-# the RFDC and stream path (KB-1), plus the 17-beat flush and the 9-clock
-# decimator pipeline in filtered mode. Legacy next-PPS gate: 21 or 22 clocks
-# (measured on hardware; the gate jitters by one clock), the same in both modes
-# because the gate is in the stream, after the decimator.
+# Start latency in ADC fabric clocks (32 MHz, 2 samples each), by capture
+# mode and start type, added to the start label so sample_idx counts samples
+# from the PPS edge.
+# Synced: from the tile clock edge that takes the PPS edge (pps_sync_ctrl) to
+# the first delivered sample: the release, the RFDC and stream path, plus the
+# 17-beat flush and the 9-clock decimator pipeline in filtered mode, measured
+# as the stream header's first-sample clock minus its PPS clock, plus 2 (the
+# PPS strobe is stamped 2 clocks after the tile edge that takes it). The time
+# from the PPS edge at the connector to that tile clock edge is added per
+# tile from the measured PPS phase, and the calibrated ADC-to-stream latency
+# subtracted (synced_start_offset_samples).
+# Legacy next-PPS gate: from the PPS edge, the same in both modes because the
+# gate is in the stream, after the decimator.
 SAMPLES_PER_ADC_CLOCK = 2
 START_LATENCY_CLOCKS = {
-    ("direct", "synced"): 11,
-    ("filtered", "synced"): 11 + 17 + 9,
+    ("direct", "synced"): 9,
+    ("filtered", "synced"): 9 + 17 + 9,
     ("direct", "legacy"): 22,
     ("filtered", "legacy"): 22,
 }
+ADC_FABRIC_CLOCK_NS = 31.25
+# PPS phases within two fast cycles of the 7-to-0 wrap; a synced start moves
+# such a tile's phase to PPS_PHASE_TARGET first
+PPS_PHASE_NEAR_WRAP = (0, 1, 6, 7)
+PPS_PHASE_TARGET = 4
+# ADC tile of each stream
+CHANNEL_TILE = {"A": 2, "B": 2, "C": 0, "D": 0}
 
 TX_CHANNEL_CHOICES = ("A", "B", "A,B", "None")
 TX_WAVEFORM_SINE_COS = 1
@@ -837,14 +880,14 @@ def select_legacy_pps_mode(data):
         logging.info("PPS sync controller returned to bypass for legacy capture")
 
 
-def _write_next_pps_sample_offset(data, start):
+def _write_next_pps_sample_offset(data, start, offsets=None):
     """Wait for the first half of a second, then set SAMPLE_IDX_OFFSET for
     a capture that starts on the next PPS.
 
     The label counts samples from the PPS edge: the PPS second's sample
-    count plus the known start latency for the capture mode and start type
-    (``start``: "legacy" or "synced"), so the first packet satisfies
-    sample_idx - (t + 1) * f_s = 2 * (first_sample_adc_clock - pps_adc_clock).
+    count plus the start latency in samples, from ``offsets`` (per channel)
+    or else the known latency for the capture mode and start type
+    (``start``: "legacy" or "synced").
     """
     current_time = time.time()
     while (current_time - int(current_time)) > 0.5:
@@ -852,14 +895,13 @@ def _write_next_pps_sample_offset(data, start):
         current_time = time.time()
     time.sleep(0.1)
     current_time_s = int(current_time) + 1
-    samples_since_epoch = (current_time_s * int(round(data.f_s))
-                           + start_label_offset_samples(data, start))
-    lsb = samples_since_epoch & 0xFFFFFFFF
-    msb = samples_since_epoch >> 32
     for channel in data.channels:
+        offset = (offsets[channel] if offsets is not None
+                  else start_label_offset_samples(data, start))
+        samples_since_epoch = current_time_s * int(round(data.f_s)) + offset
         stream = stream_for(channel, data)
-        stream.register_map.SAMPLE_IDX_OFFSET_LSB = lsb
-        stream.register_map.SAMPLE_IDX_OFFSET_MSB = msb
+        stream.register_map.SAMPLE_IDX_OFFSET_LSB = samples_since_epoch & 0xFFFFFFFF
+        stream.register_map.SAMPLE_IDX_OFFSET_MSB = samples_since_epoch >> 32
 
 
 def capture_now(data):
@@ -882,14 +924,62 @@ def capture_next_pps(data):
     set_channel_ctrl(Ctrl.CAPTURE_NEXT_PPS, data)
 
 
+def center_pps_phase(ctrl, clock=time.monotonic, sleep=time.sleep):
+    """Move each tile's PPS phase away from the 7-to-0 wrap; return the
+    (tile 0, tile 2) PPS status to use for the start label.
+
+    A tile whose last PPS phase is within two fast cycles of the wrap gets a
+    new phase adjust that puts it at PPS_PHASE_TARGET; the change takes effect
+    on the next PPS edge, which this waits for.
+    """
+    tile0, tile2 = ctrl.tile_pps()
+    adjust = [tile0.phase_adjust, tile2.phase_adjust]
+    changed = False
+    for index, tile in enumerate((tile0, tile2)):
+        if tile.edge_seen and tile.fast_locked and tile.phase in PPS_PHASE_NEAR_WRAP:
+            adjust[index] = (tile.phase_adjust + PPS_PHASE_TARGET - tile.phase) % 8
+            changed = True
+    if not changed:
+        return tile0, tile2
+    counts = (tile0.edge_count, tile2.edge_count)
+    ctrl.set_phase_adjust(*adjust)
+    logging.info("PPS phase adjust set to tile 0: %d, tile 2: %d", *adjust)
+    deadline = clock() + PPS_PHASE_SETTLE_S
+    while True:
+        tile0, tile2 = ctrl.tile_pps()
+        if tile0.edge_count != counts[0] and tile2.edge_count != counts[1]:
+            return tile0, tile2
+        if clock() >= deadline:
+            logging.warning("No PPS edge after the PPS phase adjust")
+            return tile0, tile2
+        sleep(0.05)
+
+
+def synced_start_offset_samples(data, tile_pps):
+    """Label of the first sample of a synced start on the tile described by
+    tile_pps (a pps_sync_ctrl.TilePps), in samples from the PPS edge: the
+    time from the PPS edge to the first sample reaching the stream, less the
+    calibrated ADC-to-stream latency. Negative when the first sample was
+    taken before the PPS edge (direct mode)."""
+    fast_ns = ADC_FABRIC_CLOCK_NS / pps.FAST_PER_TILE_CLOCK
+    to_tile_edge_ns = (PPS_INPUT_DELAY_NS
+                       + tile_pps.fast_cycles_to_tile_edge() * fast_ns)
+    clocks = (START_LATENCY_CLOCKS[(data.capture_mode, "synced")]
+              + to_tile_edge_ns / ADC_FABRIC_CLOCK_NS)
+    return int(round(SAMPLES_PER_ADC_CLOCK * clocks
+                     - ADC_TO_STREAM_SAMPLES[data.capture_mode]))
+
+
 def capture_synced_pps(data):
     """Start capture on the next PPS with both RFDC tiles released together.
 
     RFDC-only mode of the PPS sync controller: the controller holds the
     tile-0 and tile-2 RFDC stream resets until the next PPS and releases both
-    on that edge. The UDP streams are enabled with plain CTRL=CAPTURE (no
-    legacy next-PPS gate), so they see no samples until the release. The
-    controller is left as configured afterwards; reset does not change it.
+    on that edge, each on its own tile clock edge. The UDP streams are enabled
+    with plain CTRL=CAPTURE (no legacy next-PPS gate), so they see no samples
+    until the release. Each stream's start label includes its tile's measured
+    PPS phase. The controller is left as configured afterwards; reset does
+    not change it.
     """
     ctrl = pps_sync_for(data)
     if ctrl is None:
@@ -901,7 +991,19 @@ def capture_synced_pps(data):
     require_destination(data)
     set_channel_ctrl(Ctrl.RESET, data)
     data.pps_count = 0
-    _write_next_pps_sample_offset(data, "synced")
+    tile0, tile2 = center_pps_phase(ctrl)
+    tiles = {0: tile0, 2: tile2}
+    for number, tile in tiles.items():
+        if not (tile.edge_seen and tile.fast_locked):
+            logging.warning("Tile %d PPS detector has no edge or no lock "
+                            "(%s); the start label may be off", number, tile)
+        elif tile.phase in PPS_PHASE_NEAR_WRAP:
+            logging.warning("Tile %d PPS phase %d is near the clock wrap; the "
+                            "start may move by one ADC clock", number, tile.phase)
+    _write_next_pps_sample_offset(data, "synced", offsets={
+        channel: synced_start_offset_samples(data, tiles[CHANNEL_TILE[channel]])
+        for channel in data.channels
+    })
     ctrl.clear_errors()
     if ctrl.bypass:
         ctrl.set_bypass(False)

@@ -91,7 +91,8 @@ The `rfsoc/status` topic carries a retained JSON payload:
 | `arm_generation` | integer | Generation number of the latest arm. |
 | `pps_sequence` | integer | Count of PPS edges accepted by the controller. |
 | `tile0`, `tile2` | object | Per tile: `armed`, `started`, `arm_generation`. |
-| `errors` | object | Sticky flags: `late_arm`, `generation_mismatch`, `invalid_command`. |
+| `tile0_pps`, `tile2_pps` | object | Per tile PPS edge detector: `phase` (0-7, the 3.9 ns step of the tile clock in which the last PPS edge arrived), `near_wrap` (phase 0 or 7), `edge_seen`, `fast_locked` (the tile's 256 MHz PPS sampling clock is locked), `edge_count` (PPS edges counted on the tile clock) and `phase_adjust` (0-7 fast cycles of delay the service set to keep the phase away from the wrap). |
+| `errors` | object | Sticky flags: `late_arm` (always `false`: an arm that misses a PPS edge waits for the next one), `generation_mismatch`, `invalid_command`. |
 
 ### `network` object
 
@@ -120,7 +121,7 @@ run the ADCs in one of two modes. Both deliver 64 MSPS I/Q, 2 samples per
 | ADC sample rate | 4096 MSPS | 1024 MSPS |
 | Decimation | RFDC 16x, then the fabric FIR2 + FIR1a 4x | RFDC 16x |
 | Passband / alias rejection | +-25.6 MHz flat within 0.001 dB; aliases <= -89 dB (the same filters as the RFDC's own last two stages) | today's RFDC response |
-| Synced start latency `L` | 37 ADC clocks (11 + 17-beat filter flush + 9-clock pipeline) | 11 ADC clocks |
+| Synced start latency `L` | 35 ADC clocks (9 + 17-beat filter flush + 9-clock pipeline) | 9 ADC clocks |
 | Use | default | captures that must start at the PPS edge with the shortest delay |
 
 After any break in the RFDC stream (capture start, retune, mode change) the
@@ -131,23 +132,81 @@ The header's sample-rate fields stay `1024000000 / 16` (64 MSPS) in both modes.
 
 ## Sample labels
 
-`sample_idx` of the first sample of a PPS-aligned capture counts samples from
-the PPS edge: the offset is `(epoch_s + 1) * f_s + 2 * L`, where `L` is the
-known start latency in ADC clocks for the capture mode and start type:
+`sample_idx` of a synced capture counts samples from the PPS edge at the
+board's PPS connector: index `n * f_s` is the sample taken at a PPS edge. A
+sample takes about 1 us to travel from the ADC input to the stream, so the
+label of a synced start's first sample is the start latency less that
+time: about 18 samples after the PPS edge in `filtered` mode, and about 36
+samples before it in `direct` mode, where the start latency is shorter.
+Legacy next-PPS starts are labelled from the start latency alone (see
+below). `capture` (immediate) starts at 0.
 
-| Start | `filtered` | `direct` |
+### Synced start (`capture_synced_pps`)
+
+The PPS input reaches the fabric through the board's comparator (pin AJ13).
+Each ADC tile samples it on its own 256 MHz clock, 8 steps of 3.906 ns per
+32 MHz tile clock, and takes the edge on a known tile clock edge. Both tiles
+take the same PPS edge, and each releases its streams a fixed number of tile
+clocks later. Every step has a fixed length:
+
+| Step | `filtered` | `direct` |
 |---|---|---|
-| `capture_synced_pps` | 37 | 11 |
-| `capture_next_pps` (legacy gate) | 22 | 22 |
+| PPS connector to the comparator output (LMV7235, 75-150 ns; 102 ns assumed in the label) | same | same |
+| Comparator output to the tile clock edge that takes the edge: `4 + phase_adjust + 8 - phase` steps of 3.906 ns (20-74 ns) | same | same |
+| Tile clock edge to the first delivered sample (`L`) | 35 clocks (9 + 17-beat filter flush + 9-clock pipeline) | 9 clocks |
+| Header `first_sample_adc_clock - pps_adc_clock` (`L - 2`; the stream stamps the PPS strobe 2 clocks after the tile edge) | 33 clocks | 7 clocks |
 
-For a synced start the first packet satisfies
-`sample_idx - (epoch_s + 1) * f_s == 2 * (first_sample_adc_clock - pps_adc_clock)`.
-The legacy gate jitters by one clock (21 or 22), so its labels can be 2
-samples late. The label already includes the start latency, so receivers
-must not correct it again with the header clock fields. `capture`
-(immediate) starts at 0. The
-converter and filter group delay (290 ns direct, 342 ns filtered) is not
-included.
+`phase` and `phase_adjust` are the tile's `tile0_pps` / `tile2_pps` fields.
+Before a synced start the service reads each tile's phase; if it is within two
+steps of the 7-to-0 wrap (0, 1, 6 or 7) it sets `phase_adjust` to move it to
+4, then waits for an edge, so a PPS edge never lands next to a tile clock edge.
+The first sample of each stream is then labelled
+
+    (epoch_s + 1) * f_s + round(2 * (L + t_edge / 31.25 ns) - C)
+    t_edge = 102 ns + (4 + phase_adjust + 8 - phase) * 3.906 ns
+
+with that stream's tile's `phase` and `phase_adjust`, and `C` the measured
+ADC-input-to-stream latency: 61.1 samples (`filtered`) and 62.7 samples
+(`direct`), the calibration values at the top of `capture_control.py`.
+Streams on tile 0
+(C, D) and tile 2 (A, B) can start one sample apart in label. Measured on A
+(tile 2) and C (tile 0) over 196 stream starts (176 filtered, 20 direct,
+across 10 PLL relocks): the header latency was 33 clocks (filtered) and 7
+clocks (direct) in every start, every label matched the formula, and a tone
+sent to both tiles had the same A-C phase in every start of a lock to within
+0.004 samples. When the edge sits on a step boundary, `phase` alternates
+between two neighbouring values from one PPS to the next; the label then
+moves by one sample from rounding.
+
+### Legacy next-PPS gate (`capture_next_pps`)
+
+The gate is in each stream, after the decimator, so its latency is the same
+in both modes: the first sample is labelled `(epoch_s + 1) * f_s + 2 * 22`.
+The gate opens 21 or 22 clocks after the stream's PPS strobe, varying from
+start to start and between streams (both values on every stream in 101
+starts), so a legacy start can be 2 samples off in label. The label also
+leaves out the PPS input delay, the time to the tile clock edge (`t_edge`
+above) and the ADC-to-stream latency, so the PPS edge falls 46 to 52 samples
+after `n * f_s` in legacy captures
+([KB-17](../known_bugs.md#kb-17-legacy-next-pps-labels-are-about-49-samples-late-and-vary-by-4)).
+
+### Reference clock
+
+Labels count `f_s` samples per PPS second, which holds only when the board's
+clocks are locked to the same source as the PPS: the 10 MHz reference on the
+CLK IN SMA (J14), used unless the service is started with
+`--internal_clock`. With CLK IN connected, every PPS second held exactly
+32,000,000 tile clocks over 10 minutes and the tile phases did not drift.
+With it unplugged, the clocks ran about 83 ppm slow (31,997,330 to
+31,997,336 tile clocks per second), the tile phases cycled through all eight
+steps, and labels drift from the true sample count by about 5,300 samples
+per second. The service does not report whether the reference is locked.
+
+The label already includes the start latency and, for synced starts, the
+ADC-to-stream latency, so receivers must not correct it again with the
+header clock fields. How closely the labels match the PPS edge, measured
+with the PPS on an ADC input, is in
+[PPS timing performance](../testing/pps_performance.md).
 
 ## Will Message
 

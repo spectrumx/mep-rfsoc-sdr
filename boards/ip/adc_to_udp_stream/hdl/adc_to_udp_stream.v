@@ -103,8 +103,8 @@ module adc_to_udp_stream #
     input wire [47:0] dst_mac,
     input wire dst_valid,
 
-    // PPS input (asynchronous)
-    input wire pps_comp
+    // PPS strobe from pps_sync_ctrl, synchronous to s01_axis_aclk
+    input wire pps_tile
 );
 
     // Packet size
@@ -269,7 +269,7 @@ module adc_to_udp_stream #
         .rstn(s01_axis_aresetn),
         .user_reset(user_reset_s01),
         .enable_next_pps(enable_next_pps_s01),
-        .pps_comp(pps_comp),                            // asynchronous input
+        .pps_tile(pps_tile),                            // S01 PPS strobe
         .s_axis_tvalid(s01_axis_tvalid),
         .s_axis_tready(s01_axis_tready),
         .pps_detect(pps_detect_s01),

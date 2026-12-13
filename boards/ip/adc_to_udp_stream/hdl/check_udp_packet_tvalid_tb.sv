@@ -131,7 +131,7 @@ module check_udp_packet_tvalid_tb;
         .dst_ip(32'hC0A8_0401),
         .dst_mac(48'h0C42_A1B2_C3D4),
         .dst_valid(1'b1),
-        .pps_comp(1'b1)
+        .pps_tile(1'b1)
     );
 
     // Clock generation for AXI4-Lite (S00_AXI) (156.25MHz)

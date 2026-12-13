@@ -22,9 +22,9 @@ unlikely configuration rather than captured data.
 
 | Bug | Severity | Summary |
 |---|---|---|
-| [KB-1](#kb-1-synced-starts-can-skew-adc-tiles-0-and-2-by-one-clock) | High | Synced starts can skew ADC tiles 0 and 2 by one clock (2 samples), in about 11% of starts; cause not confirmed. |
 | [KB-4](#kb-4-the-first-packet-of-a-pps-aligned-start-begins-with-2-zero-and-14-stale-samples) | Medium | The first packet of a PPS-aligned start begins with 2 zero samples, and in direct mode 14 stale ones; every start. |
 | [KB-3](#kb-3-start-timestamps-are-one-second-high-if-the-pps-edge-is-not-on-the-system-second) | Medium | Start timestamps are one second high if the PPS edge is not on the system second; seen on the test bench, not expected when deployed. |
+| [KB-17](#kb-17-legacy-next-pps-labels-are-about-49-samples-late-and-vary-by-4) | Medium | Legacy `capture_next_pps` labels put the PPS edge 46 to 52 samples after `n * f_s`: no ADC-to-stream latency or PPS phase in the label, and the gate varies by one clock. |
 | [KB-11](#kb-11-the-dac-b-to-adc-c-loopback-tone-can-vanish-for-minutes-with-no-error) | Medium | The loopback tone can vanish from the receiver for minutes with no error; seen twice in self-tests, cause unknown; the test runners now detect it. |
 | [KB-13](#kb-13-the-adc_to_udp_stream-ping-pong-select-crosses-clock-domains-without-a-synchronizer) | Medium | The `adc_to_udp_stream` ping-pong select crosses clock domains without a synchronizer; latent, never seen to fail. |
 | [KB-8](#kb-8-a-stale-distbitstream-vversion-cache-can-be-packaged-and-nothing-clears-it) | Low | A stale bitstream cache in `dist/` can be packaged, and nothing clears it. |
@@ -32,89 +32,8 @@ unlikely configuration rather than captured data.
 | [KB-6](#kb-6-installed-wheels-have-no-mep_rfsoc_sdr__version__) | Low | Installed wheels have no `mep_rfsoc_sdr.__version__`. |
 | [KB-12](#kb-12-the-radio-headers-samples_per_adc_clock-field-is-always-0) | Low | The radio header's `samples_per_adc_clock` field is always 0 instead of 2. |
 | [KB-14](#kb-14-the-packet-builder-reads-six-axi-written-header-fields-without-a-synchronizer) | Low | Six AXI-written header fields reach the packet builder without a synchronizer; a retune while streaming can mislabel one packet. |
-| [KB-15](#kb-15-the-pps-start-path-uses-a-synchronizer-on-the-wrong-clock-and-a-single-flop-input) | Low | The PPS start path uses a synchronizer on the wrong clock and a single-flop PPS input. |
+| [KB-15](#kb-15-the-streams-pps-detect-status-uses-a-synchronizer-on-the-wrong-clock) | Low | The stream's PPS-detect status uses a synchronizer on the wrong clock. |
 | [KB-16](#kb-16-clock-and-timing-constraint-warnings-in-the-board-design) | Low | Clock and timing-constraint warnings in every build; timing is met. |
-
-## KB-1: synced starts can skew ADC tiles 0 and 2 by one clock
-
-| | |
-|---|---|
-| Affects | `capture_synced_pps` (and legacy `capture_next_pps`, more often) |
-| Streams | A/B (ADC tile 2) versus C/D (ADC tile 0) |
-| Size | exactly one ADC fabric clock (2 samples at 64 MS/s, 31.25 ns) |
-| Rate | synced: 0-44% of starts depending on the PLL lock, 11% overall; legacy: about 30% |
-| Severity | high |
-| Status | open; cause not confirmed |
-
-### Symptom
-
-After a synced start, the samples of a tile-2 stream and a tile-0 stream that
-carry the same `sample_idx` are sometimes one ADC clock apart. The headers do
-not show it: the start latency (first-sample clock minus the latched PPS clock)
-is 11 clocks on all four streams on every synced start.
-
-### Measurement (hardware test HW9, 2026-12-01)
-
-Both DACs transmitted the same tone continuously (TX never restarted), DAC A
-into a tile-2 ADC and DAC B into a tile-0 ADC. For each of 20 starts, the tone
-phase difference between the two streams was measured over packets with equal
-`sample_idx`. A fixed DAC or cable offset is constant across starts; a change
-between starts comes from the receive side. Two tone offsets separate a sample
-shift (phase change proportional to the tone frequency) from an NCO phase
-change (the same at both).
-
-| Pair | Mode | 2.5 MHz | 10 MHz |
-|---|---|---|---|
-| A-C | synced | 0 of 14 starts skewed | 0 of 10 |
-| A-C | legacy | 0 of 14 | 3 of 13, +-2 samples |
-| B-D | synced | 1 of 13, -2 samples | 2 of 13, -2 samples |
-| B-D | legacy | 5 of 12, +-2 samples | 5 of 18, +-2 samples |
-
-Every skew is exactly 2 samples at both tone frequencies, so it is a sample
-shift of one ADC clock, not a phase effect.
-
-### Probable cause (hypothesis)
-
-ADC tile 0 and tile 2 run on separate fabric clocks (`RFADC0_CLK`,
-`RFADC2_CLK`): same frequency, relative phase fixed only until the tile PLLs
-re-lock. `set_adc_nco` calls `DynamicPLLConfig` on every RX retune, so the
-phase changes with each retune. The PPS-aligned release reaches each tile
-through its own clock-domain crossing; when the two clocks' edges are close,
-the release can land one cycle apart. Each tile's header latency is measured
-against its own PPS latch, which shifts with it, so the headers stay equal.
-This fits a rate that differs between runs separated by many retunes (A-C: 0
-of 24 synced starts; B-D, measured later: 3 of 26).
-
-### Re-lock characterization (2026-12-01)
-
-Pair A-C, 10 MHz tone, 15 synced starts after each of 8 PLL re-locks (an RX
-retune 1100 -> 1090 MHz re-runs `DynamicPLLConfig` on both tiles):
-
-| Lock | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | All |
-|---|---|---|---|---|---|---|---|---|---|
-| Skewed / usable | 1/5 | 0/10 | 4/9 | 1/10 | 1/10 | 0/6 | 0/8 | 0/8 | 7/66 |
-
-Every skew is exactly 2 samples (one ADC clock). The rate varies with the
-lock (half the locks show none, one shows 4 of 9), which supports the
-hypothesis that it depends on the tile clocks' relative phase set at each
-PLL lock. With this many starts per lock the dependence is likely but not
-proven; "usable" counts only starts where the lossy packet sampling caught
-matching packets on both streams.
-
-### Impact
-
-- Single-tile use (A with B, or C with D) is not affected.
-- Cross-tile coherent processing (A or B with C or D) can be off by one
-  ADC clock on some starts, in both capture modes. Synced mode reduces how
-  often, it does not guarantee alignment.
-
-### Workaround
-
-- Verify cross-tile alignment per start with a common reference signal
-  when it matters, and restart the capture if it is off.
-- A real fix needs deterministic cross-tile alignment: RFDC multi-tile
-  synchronization (MTS with SYSREF) or a release that crosses into both
-  tile clocks deterministically. Planned with the F6 Tier B/C follow-up.
 
 ## KB-3: start timestamps are one second high if the PPS edge is not on the system second
 
@@ -322,7 +241,7 @@ string.
 The unit file lives inside the installed package and is symlinked into
 `/etc/systemd/system/` by hand. Nothing owns the link: pip does not know about
 it, `ExecStart` hardcodes `/usr/local/share/pynq-venv/bin/start_capture_rx`
-(`src/systemd/mep-rfsoc-sdr.service:12`), and a `pip uninstall`, a venv move, or
+(`src/systemd/mep-rfsoc-sdr.service:14`), and a `pip uninstall`, a venv move, or
 a Python upgrade leaves a unit that points at a missing binary and fails at
 boot with `status=203/EXEC`.
 
@@ -558,38 +477,35 @@ Stop the stream before changing frequency or sample-rate metadata, or ignore
 the header of the first packet after a change. A fix sends the fields through
 a handshake, or captures a snapshot in S00 at packet start.
 
-## KB-15: the PPS start path uses a synchronizer on the wrong clock and a single-flop input
+## KB-15: the stream's PPS-detect status uses a synchronizer on the wrong clock
 
 | | |
 |---|---|
-| Affects | `adc_to_udp_stream` next-PPS start: `pps_detect_sync` and the `pps_comp` input |
-| Size | at most a clock of timing shift in when the start is detected or cleared |
+| Affects | `adc_to_udp_stream` next-PPS start: `pps_detect_sync` |
+| Size | at most a clock of timing shift in when `CTRL` is cleared after a next-PPS start |
 | Rate | not measured |
 | Severity | low |
-| Status | open; needs a hardware PPS-alignment check before changing |
+| Status | open |
 
 ### Symptom
 
-None observed. The start and its CTRL clear may shift by a clock relative to
-a fully synchronized design.
+None observed. The `CTRL` clear after a next-PPS start may shift by a clock
+relative to a correctly synchronized design.
 
 ### Measurement
 
-Design review; these connections add no rule rows of their own to the
+Design review; the connection adds no rule rows of its own to the
 post-route reports.
 
 ### Cause
 
-- `pps_detect_sync` is clocked by `m00_axis_aclk`, but its output is used in
-  the AXI (S00) register block.
-- The raw `pps_comp` input is edge-detected in `adc_to_udp_stream_capture`
-  after a single register stage, not a two-flop synchronizer.
+`pps_detect_sync` is clocked by `m00_axis_aclk`, but its output is used in
+the AXI (S00) register block.
 
 ### Impact
 
-A small, possibly varying offset in the PPS-aligned start. Changing either
-connection can move the start by a clock, so a fix needs a hardware check of
-PPS alignment.
+Only the timing of the register clear; the stream's PPS edge itself comes
+from `pps_sync_ctrl` as a tile-clock strobe.
 
 ### Workaround
 
@@ -599,8 +515,8 @@ None needed so far.
 
 | | |
 |---|---|
-| Affects | board clocking and constraints (`constraints.xdc`, clock wizard, AJ13 PPS input) |
-| Size | PLCK-58 (1), CLKC-56 (1), TIMING-4 (1), TIMING-27 (1), TIMING-24 (48) |
+| Affects | board clocking and constraints (`constraints.xdc`, clock wizards) |
+| Size | CLKC-26 (2), CLKC-30 (2), CLKC-56 (3), TIMING-4 (1), TIMING-27 (1), TIMING-24 (50) |
 | Rate | every build |
 | Severity | low |
 | Status | open |
@@ -611,13 +527,20 @@ Methodology rows in every build; timing is met.
 
 ### Measurement
 
-`report_methodology` on the 2026-12-11 build.
+`report_methodology` on the 2026-12-13 build.
 
 ### Cause
 
-- PLCK-58: the AJ13 PPS input drives a legacy BUFG, kept while the legacy PPS
-  capture path uses it.
-- CLKC-56: the clock wizard is fed by the PS PL clock BUFG without a LOC.
+- CLKC-56: the clock wizards are fed by clock buffers without a LOC: the PS
+  PL clock BUFG for the timing clock wizard, and the RFDC tile clocks for the
+  two `clk_wiz_pps` wizards (one row each).
+- CLKC-26: each `clk_wiz_pps` wizard's 256 MHz output clocks the PPS input
+  flop, which is connected to a port, with BUF_IN compensation. The PPS
+  input is asynchronous and its pin-to-flop delay is bounded by a
+  `set_max_delay` in `constraints.xdc`, so no IO phase alignment is needed.
+- CLKC-30: each `clk_wiz_pps` wizard has a BUFG in its feedback loop without
+  an I/O clock input. The feedback buffer keeps the 256 MHz clock in a fixed
+  phase to the tile clock it is derived from, which `pps_sync_ctrl` relies on.
 - TIMING-4, TIMING-27: the clock wizard's input is defined as a primary clock.
 - TIMING-24: the XPM `set_max_delay -datapath_only` constraints on the FIFOs,
   handshakes and Gray-code counters are overridden by the `-setup` false
@@ -632,3 +555,60 @@ is not bounded by timing analysis.
 
 None needed. A fix removes the overriding false paths and corrects the clock
 definitions, followed by a full build and a review of the reports.
+
+## KB-17: legacy next-PPS labels are about 49 samples late and vary by 4
+
+| | |
+|---|---|
+| Affects | `capture_next_pps` (legacy next-PPS gate), both capture modes |
+| Streams | all |
+| Size | the PPS edge falls 46 to 52 samples (0.73 to 0.81 us) after its label `n * f_s`; about 4 samples of spread |
+| Rate | every legacy start |
+| Severity | medium |
+| Status | open |
+
+### Symptom
+
+A legacy start labels its first sample `(epoch_s + 1) * f_s + 44`. With
+the PPS fed to an ADC input, the PPS edge appears 46 to 52 samples after
+`n * f_s`, where a synced start places it within 0.75 samples.
+
+### Measurement (2026-12-21)
+
+The PPS through a splitter to the PPS input and ADC D, 152 legacy starts
+across 25 tile start-ups (mode changes), alongside the synced starts of
+[PPS timing performance](testing/pps_performance.md#legacy-next-pps-gate):
+
+| Mode | Starts | PPS edge after `n * f_s` |
+|---|---|---|
+| `filtered` | 77 | mean 48.4, 46.3 to 50.6 samples |
+| `direct` | 75 | mean 49.7, 48.3 to 51.9 samples |
+
+Within one start-up the edge takes two positions 2 samples apart; across
+start-ups the pair moves by up to about 2 more samples.
+
+### Cause
+
+- The offset: the legacy label is `2 * 22` samples from the second. It
+  leaves out the PPS input delay, the time to the tile clock edge, and the
+  ADC-to-stream latency (61.1 or 62.7 samples) that the synced label
+  includes.
+- The variation within a start-up: the gate opens 21 or 22 clocks after the
+  stream's PPS strobe. The stream's PPS stamp and the gate use the same
+  per-tile strobe, so the one-clock spread comes from inside the stream's
+  start logic, and is not understood.
+- The variation across start-ups: the legacy label does not use the tile's
+  measured PPS phase, so the PPS edge's position within a tile clock (up to
+  2 samples) is not corrected.
+
+### Impact
+
+- Legacy captures are labelled about 0.76 us late, and can be one clock off
+  between streams and between starts.
+- Synced starts are not affected.
+
+### Workaround
+
+Use `capture_synced_pps` when the label must match the PPS edge. A constant
+correction of about 49 samples would bring legacy labels to within about 3
+samples.

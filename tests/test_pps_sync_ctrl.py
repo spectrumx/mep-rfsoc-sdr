@@ -10,8 +10,13 @@ from mep_rfsoc_sdr import pps_sync_ctrl as pps
 class FakePpsIp:
     """Register-level model of pps_sync_ctrl_0 (enough for the driver)."""
 
-    def __init__(self, ack_arm=True, version=pps.ID_VERSION):
+    def __init__(self, ack_arm=True, version=pps.ID_VERSION, base_phase=(3, 3)):
         self.version = version
+        # PPS phase each tile would report with phase adjust 0; the edge
+        # count advances on every read, as if an edge arrived between reads
+        self.base_phase = list(base_phase)
+        self.phase_adjust = [0, 0]
+        self.edge_count = [100, 200]
         self.ack_arm = ack_arm
         self.bypass = True
         self.armed = False
@@ -36,6 +41,16 @@ class FakePpsIp:
             return 7
         if offset == pps.REG_ERROR_STATUS:
             return self.errors
+        if offset == pps.REG_PHASE_ADJUST:
+            return self.phase_adjust[0] | self.phase_adjust[1] << 8
+        if offset in (pps.REG_TILE0_PPS, pps.REG_TILE2_PPS):
+            index = 0 if offset == pps.REG_TILE0_PPS else 1
+            phase = (self.base_phase[index] + self.phase_adjust[index]) % 8
+            return phase | int(phase in (0, 7)) << 3 | 1 << 4 | 1 << 5
+        if offset in (pps.REG_TILE0_EDGE_COUNT, pps.REG_TILE2_EDGE_COUNT):
+            index = 0 if offset == pps.REG_TILE0_EDGE_COUNT else 1
+            self.edge_count[index] += 1
+            return self.edge_count[index]
         raise AssertionError(f"unexpected read 0x{offset:02x}")
 
     def write(self, offset, value):
@@ -55,6 +70,8 @@ class FakePpsIp:
                 self.armed = False
         elif offset == pps.REG_ERROR_STATUS:
             self.errors &= ~value
+        elif offset == pps.REG_PHASE_ADJUST:
+            self.phase_adjust = [value & 0x7, (value >> 8) & 0x7]
         else:
             raise AssertionError(f"unexpected write 0x{offset:02x}")
 
@@ -126,6 +143,22 @@ class DriverTests(unittest.TestCase):
         with self.assertRaises(pps.PpsSyncError):
             pps.PpsSyncCtrl(FakePpsIp(version=0x1234)).check_version()
 
+    def test_tile_pps_decoding_and_phase_adjust(self):
+        ip = FakePpsIp(base_phase=(7, 2))
+        ctrl = pps.PpsSyncCtrl(ip)
+        tile0, tile2 = ctrl.tile_pps()
+        self.assertEqual((tile0.phase, tile0.near_wrap), (7, True))
+        self.assertEqual((tile2.phase, tile2.near_wrap), (2, False))
+        self.assertTrue(tile0.edge_seen and tile0.fast_locked)
+        # 4 fixed + adjust 0 + 8 - phase 7 fast cycles to the tile edge
+        self.assertEqual(tile0.fast_cycles_to_tile_edge(), 5)
+        ctrl.set_phase_adjust(5, 1)
+        self.assertEqual(ip.writes[-1], (pps.REG_PHASE_ADJUST, 0x105))
+        self.assertEqual(ctrl.phase_adjust(), (5, 1))
+        with self.assertRaises(ValueError):
+            ctrl.set_phase_adjust(8, 0)
+        self.assertIn("tile0_pps", ctrl.status().as_dict())
+
     def test_clear_errors_is_write_one_to_clear(self):
         ip = FakePpsIp()
         ctrl = pps.PpsSyncCtrl(ip)
@@ -145,14 +178,34 @@ class CaptureSequenceTests(unittest.TestCase):
         self.assertFalse(ip.bypass)
         self.assertTrue(ip.armed)
         self.assertEqual(set(ctrl_values(data).values()), {cc.Ctrl.CAPTURE.value})
-        # labels count from the PPS edge: + 11 clocks x 2 samples (direct, synced)
-        expected_offset = 1_700_000_001 * 76_800_000 + 2 * 11
+        # labels count from the PPS edge: 9 clocks (direct, synced) plus the
+        # time to the tile clock edge: phase 3 gives 4 + 0 + 8 - 3 = 9 fast
+        # cycles (35.2 ns) + PPS_INPUT_DELAY_NS (102.0 ns) = 4.39 clocks;
+        # 2 x 13.39 = 26.8 samples, less the ADC-to-stream latency
+        expected_offset = (1_700_000_001 * 76_800_000
+                           + round(26.78 - cc.ADC_TO_STREAM_SAMPLES["direct"]))
         stream = cc.stream_for("A", data).register_map
         self.assertEqual(stream.SAMPLE_IDX_OFFSET_LSB, expected_offset & 0xFFFFFFFF)
         self.assertEqual(stream.SAMPLE_IDX_OFFSET_MSB, expected_offset >> 32)
         self.assertEqual(data.state_RX, "active")
         self.assertEqual(data.pps_sync["mode"], "controlled")
         self.assertTrue(data.pps_sync["armed"])
+
+    def test_synced_capture_centers_a_phase_near_the_wrap(self):
+        # Tile 0 (streams C, D) at phase 7 is moved to phase 4 with adjust 5;
+        # tile 2 (A, B) at phase 2 is left alone
+        ip = FakePpsIp(base_phase=(7, 2))
+        data = make_data(ip)
+        cc.capture_synced_pps(data)
+        self.assertEqual(ip.phase_adjust, [5, 0])
+        second = 1_700_000_001 * 76_800_000
+        # tile 0: 4 + 5 + 8 - 4 = 13 fast cycles; tile 2: 4 + 0 + 8 - 2 = 10
+        for channel, fast_cycles in (("C", 13), ("A", 10)):
+            clocks = cc.START_LATENCY_CLOCKS[("direct", "synced")] + (cc.PPS_INPUT_DELAY_NS + fast_cycles * 31.25 / 8) / 31.25
+            offset = cc.stream_for(channel, data).register_map.SAMPLE_IDX_OFFSET_LSB
+            label = round(2 * clocks - cc.ADC_TO_STREAM_SAMPLES["direct"])
+            self.assertEqual(offset, (second + label) & 0xFFFFFFFF,
+                             channel)
 
     def test_synced_capture_without_controller_is_a_command_error(self):
         data = make_data()

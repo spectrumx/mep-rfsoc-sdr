@@ -154,7 +154,6 @@ if { $bCheckIPs == 1 } {
    # - xlconstant: Constant value generator
    # - proc_sys_reset: Processor system reset controller
    # - usp_rf_data_converter: RF Data Converter IP for ADC/DAC
-   # - util_ds_buf: Utility differential signal buffer
    # - util_vector_logic: Utility vector logic gates
    # - xlconcat: Utility concatenation logic
    # - xlslice: Utility bit selection
@@ -177,7 +176,6 @@ xilinx.com:ip:clk_wiz:*\
 xilinx.com:ip:xlconstant:*\
 xilinx.com:ip:proc_sys_reset:*\
 xilinx.com:ip:usp_rf_data_converter:*\
-xilinx.com:ip:util_ds_buf:*\
 xilinx.com:ip:util_vector_logic:*\
 xilinx.com:ip:xlconcat:*\
 xilinx.com:ip:xlslice:*\
@@ -319,8 +317,9 @@ proc create_root_design { parentCell } {
   # Status LED output
   set led_0 [ create_bd_port -dir O -from 0 -to 0 led_0 ]
   
-  # PPS (Pulse Per Second) compensation input for timing synchronization
-  set pps_comp_in [ create_bd_port -dir I pps_comp_in ]
+  # PPS (pulse per second) input: the board's comparator PPS receiver
+  # (IRIG_COMP_OUT, AJ13), sampled inside pps_sync_ctrl
+  set pps_in [ create_bd_port -dir I pps_in ]
 
   # QSFP Module Control Signals
   # Low power mode control for QSFP module
@@ -734,12 +733,6 @@ proc create_root_design { parentCell } {
    CONFIG.CONST_WIDTH {56} \
  ] $tx_preamble
 
-  # Differential Signal Buffer - Buffers PPS input signal
-  # Converts differential PPS signal to single-ended clock
-  set util_ds_buf_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf:* util_ds_buf_0 ]
-  set_property -dict [ list \
-   CONFIG.C_BUF_TYPE {BUFG} \
- ] $util_ds_buf_0
 
 
 
@@ -2240,6 +2233,24 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   # their original proc_sys_reset nets.
   set pps_sync_ctrl_0 [ create_bd_cell -type ip -vlnv user.org:user:pps_sync_ctrl:1.0 pps_sync_ctrl_0 ]
 
+  # PPS sampling clocks: 8x each ADC tile fabric clock (32 -> 256 MHz),
+  # phase-aligned to it, so pps_sync_ctrl can place each PPS edge to an
+  # eighth of a tile clock. pps_sync_ctrl resets each MMCM until it locks
+  # after the tile clock restarts (tile PLL relock on an RX retune).
+  foreach tile {0 2} {
+    set clk_wiz_pps [ create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:* clk_wiz_pps$tile ]
+    set_property -dict [ list \
+     CONFIG.PRIM_IN_FREQ {32.000} \
+     CONFIG.PRIM_SOURCE {No_buffer} \
+     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {256.000} \
+     CONFIG.USE_PHASE_ALIGNMENT {true} \
+     CONFIG.USE_LOCKED {true} \
+     CONFIG.USE_RESET {true} \
+     CONFIG.RESET_PORT {reset} \
+     CONFIG.RESET_TYPE {ACTIVE_HIGH} \
+   ] $clk_wiz_pps
+  }
+
   # ARP/ICMP handler: the addresses of the 10G interface. Receives the MAC's
   # RX stream (core 1, rx_clk_out_1), answers ARP requests and ICMP echo
   # requests for the interface IP, resolves the destination's MAC by ARP, and
@@ -2372,11 +2383,19 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   # Ethernet TX clock distribution to all UDP stream and FIFO blocks
   connect_bd_net -net cmac_gt_txusrclk2 [get_bd_pins adc_to_udp_stream_A/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_B/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_C/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_D/m00_axis_aclk] [get_bd_pins axis_data_fifo_0/s_axis_aclk] [get_bd_pins axis_data_fifo_A/s_axis_aclk] [get_bd_pins axis_data_fifo_B/s_axis_aclk] [get_bd_pins axis_data_fifo_C/s_axis_aclk] [get_bd_pins axis_data_fifo_D/s_axis_aclk] [get_bd_pins axis_switch_0/aclk] [get_bd_pins eth_tx_clk_reset/slowest_sync_clk] [get_bd_pins xxv_ethernet_0/tx_clk_out_0] [get_bd_pins arp_icmp_handler_0/tx_aclk]
   connect_bd_net -net control_input_disable1_dout [get_bd_pins axis_switch_0/s_req_suppress] [get_bd_pins control_input_disable1/dout]
-  connect_bd_net -net pps_comp_in_1 [get_bd_ports led_0] [get_bd_pins adc_to_udp_stream_A/pps_comp] [get_bd_pins adc_to_udp_stream_B/pps_comp] [get_bd_pins adc_to_udp_stream_C/pps_comp] [get_bd_pins adc_to_udp_stream_D/pps_comp] [get_bd_pins util_ds_buf_0/BUFG_O]
-  # Fork raw AJ13 IRIG_COMP_OUT before the legacy BUFG. The PPS controller
-  # performs its own asynchronous-input synchronization and must not consume
-  # the BUFG output used by the legacy ADC-to-UDP path.
-  connect_bd_net -net pps_comp_in_2 [get_bd_ports pps_comp_in] [get_bd_pins util_ds_buf_0/BUFG_I] [get_bd_pins pps_sync_ctrl_0/pps_async]
+  # PPS: the pin goes only to pps_sync_ctrl, which synchronizes it. Each
+  # tile's PPS strobe (one tile clock per edge) goes to that tile's two
+  # streams; the LED shows the synchronized PPS level.
+  connect_bd_net -net pps_in_1 [get_bd_ports pps_in] [get_bd_pins pps_sync_ctrl_0/pps_async]
+  connect_bd_net -net pps_led [get_bd_ports led_0] [get_bd_pins pps_sync_ctrl_0/pps_led]
+  connect_bd_net -net pps_tile0 [get_bd_pins pps_sync_ctrl_0/tile0_pps] [get_bd_pins adc_to_udp_stream_C/pps_tile] [get_bd_pins adc_to_udp_stream_D/pps_tile]
+  connect_bd_net -net pps_tile2 [get_bd_pins pps_sync_ctrl_0/tile2_pps] [get_bd_pins adc_to_udp_stream_A/pps_tile] [get_bd_pins adc_to_udp_stream_B/pps_tile]
+  # PPS sampling MMCMs: clock, lock and reset for each tile
+  foreach tile {0 2} {
+    connect_bd_net -net pps_fast_clk$tile [get_bd_pins clk_wiz_pps$tile/clk_out1] [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_clk]
+    connect_bd_net -net pps_fast_locked$tile [get_bd_pins clk_wiz_pps$tile/locked] [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_locked]
+    connect_bd_net -net pps_fast_reset$tile [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_reset] [get_bd_pins clk_wiz_pps$tile/reset]
+  }
   # PPS-controlled reset topology: each controller output has authority over only
   # its matching RFDC ADC AXIS reset. Both STARTED outputs are status-only and
   # intentionally have no block-design connection.
@@ -2387,8 +2406,8 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net proc_sys_reset_1_peripheral_aresetn1 [get_bd_pins proc_sys_reset_1/peripheral_aresetn] [get_bd_pins function_gen_to_dac_B/m00_axis_aresetn] [get_bd_pins interp4_B/aresetn] [get_bd_pins rfdc/s0_axis_aresetn]
   connect_bd_net -net proc_sys_reset_2_peripheral_aresetn [get_bd_pins proc_sys_reset_2/peripheral_aresetn] [get_bd_pins function_gen_to_dac_A/m00_axis_aresetn] [get_bd_pins interp4_A/aresetn] [get_bd_pins rfdc/s2_axis_aresetn]
   connect_bd_net -net qsfp_sel_dout [get_bd_ports qsfp_lpmode_ls] [get_bd_ports qsfp_modsell_ls] [get_bd_pins qsfp_sel/dout]
-  connect_bd_net -net rfdc_clk_adc0 [get_bd_pins adc_to_udp_stream_C/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_D/s01_axis_aclk] [get_bd_pins axis_combiner_C/aclk] [get_bd_pins axis_combiner_D/aclk] [get_bd_pins axis_subset_converter_C/aclk] [get_bd_pins axis_subset_converter_D/aclk] [get_bd_pins pps_sync_ctrl_0/tile0_clk] [get_bd_pins proc_sys_reset_0/slowest_sync_clk] [get_bd_pins rfdc/clk_adc0] [get_bd_pins rfdc/m0_axis_aclk] [get_bd_pins decim4_C/aclk] [get_bd_pins decim4_D/aclk]
-  connect_bd_net -net rfdc_clk_adc2 [get_bd_pins adc_to_udp_stream_A/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_B/s01_axis_aclk] [get_bd_pins axis_combiner_A/aclk] [get_bd_pins axis_combiner_B/aclk] [get_bd_pins axis_subset_converter_A/aclk] [get_bd_pins axis_subset_converter_B/aclk] [get_bd_pins pps_sync_ctrl_0/tile2_clk] [get_bd_pins rfdc/clk_adc2] [get_bd_pins rfdc/m2_axis_aclk] [get_bd_pins decim4_A/aclk] [get_bd_pins decim4_B/aclk] [get_bd_pins rst_307M2/slowest_sync_clk]
+  connect_bd_net -net rfdc_clk_adc0 [get_bd_pins adc_to_udp_stream_C/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_D/s01_axis_aclk] [get_bd_pins axis_combiner_C/aclk] [get_bd_pins axis_combiner_D/aclk] [get_bd_pins axis_subset_converter_C/aclk] [get_bd_pins axis_subset_converter_D/aclk] [get_bd_pins pps_sync_ctrl_0/tile0_clk] [get_bd_pins clk_wiz_pps0/clk_in1] [get_bd_pins proc_sys_reset_0/slowest_sync_clk] [get_bd_pins rfdc/clk_adc0] [get_bd_pins rfdc/m0_axis_aclk] [get_bd_pins decim4_C/aclk] [get_bd_pins decim4_D/aclk]
+  connect_bd_net -net rfdc_clk_adc2 [get_bd_pins adc_to_udp_stream_A/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_B/s01_axis_aclk] [get_bd_pins axis_combiner_A/aclk] [get_bd_pins axis_combiner_B/aclk] [get_bd_pins axis_subset_converter_A/aclk] [get_bd_pins axis_subset_converter_B/aclk] [get_bd_pins pps_sync_ctrl_0/tile2_clk] [get_bd_pins clk_wiz_pps2/clk_in1] [get_bd_pins rfdc/clk_adc2] [get_bd_pins rfdc/m2_axis_aclk] [get_bd_pins decim4_A/aclk] [get_bd_pins decim4_B/aclk] [get_bd_pins rst_307M2/slowest_sync_clk]
   connect_bd_net -net rfdc_clk_dac0 [get_bd_pins rfdc/clk_dac0] [get_bd_pins function_gen_to_dac_B/m00_axis_aclk] [get_bd_pins interp4_B/aclk] [get_bd_pins proc_sys_reset_1/slowest_sync_clk] [get_bd_pins rfdc/s0_axis_aclk]
   connect_bd_net -net rfdc_clk_dac2 [get_bd_pins rfdc/clk_dac2] [get_bd_pins function_gen_to_dac_A/m00_axis_aclk] [get_bd_pins interp4_A/aclk] [get_bd_pins proc_sys_reset_2/slowest_sync_clk] [get_bd_pins rfdc/s2_axis_aclk]
   connect_bd_net -net rst_307M2_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/s01_axis_aresetn] [get_bd_pins adc_to_udp_stream_B/s01_axis_aresetn] [get_bd_pins axis_combiner_A/aresetn] [get_bd_pins axis_combiner_B/aresetn] [get_bd_pins axis_subset_converter_A/aresetn] [get_bd_pins axis_subset_converter_B/aresetn] [get_bd_pins pps_sync_ctrl_0/tile2_base_resetn] [get_bd_pins rst_307M2/peripheral_aresetn] [get_bd_pins decim4_A/aresetn] [get_bd_pins decim4_B/aresetn]

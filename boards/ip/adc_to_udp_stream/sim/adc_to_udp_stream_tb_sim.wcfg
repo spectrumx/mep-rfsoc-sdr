@@ -44,9 +44,9 @@
       <obj_property name="ElementShortName">m00_axis_aresetn</obj_property>
       <obj_property name="ObjectShortName">m00_axis_aresetn</obj_property>
    </wvobject>
-   <wvobject type="logic" fp_name="/adc_to_udp_stream_tb/pps_comp">
-      <obj_property name="ElementShortName">pps_comp</obj_property>
-      <obj_property name="ObjectShortName">pps_comp</obj_property>
+   <wvobject type="logic" fp_name="/adc_to_udp_stream_tb/pps_tile">
+      <obj_property name="ElementShortName">pps_tile</obj_property>
+      <obj_property name="ObjectShortName">pps_tile</obj_property>
    </wvobject>
    <wvobject type="logic" fp_name="/adc_to_udp_stream_tb/s01_axis_tvalid">
       <obj_property name="ElementShortName">s01_axis_tvalid</obj_property>

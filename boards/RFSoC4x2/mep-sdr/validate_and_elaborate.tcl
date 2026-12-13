@@ -127,43 +127,58 @@ record_check $address_ok "controller is mapped at 0xA0070000/64 KiB"
 record_check [expr {!$overlap_found}] "controller AXI segment does not overlap"
 
 puts "\n--- 3. Production top-level ports ---"
-set pps_comp_ports [get_bd_ports -quiet pps_comp_in]
-record_check [expr {[llength $pps_comp_ports] == 1 &&
-                    [get_property DIR [lindex $pps_comp_ports 0]] eq "I"}] \
-             "pps_comp_in is the single PPS input"
-foreach removed_port {pps_trig_in pps_reset_probe_n pps_led} {
+set pps_in_ports [get_bd_ports -quiet pps_in]
+record_check [expr {[llength $pps_in_ports] == 1 &&
+                    [get_property DIR [lindex $pps_in_ports 0]] eq "I"}] \
+             "pps_in is the single PPS input"
+foreach removed_port {pps_comp_in pps_trig_in pps_reset_probe_n} {
     record_check [expr {[llength [get_bd_ports -quiet $removed_port]] == 0}] \
                  "$removed_port is absent"
 }
+record_check [expr {[llength [get_bd_cells -quiet util_ds_buf_0]] == 0}] \
+             "the PPS BUFG (util_ds_buf_0) is absent"
 
-puts "\n--- 4. Raw AJ13 and legacy BUFG PPS nets ---"
+puts "\n--- 4. PPS nets: pin, strobes, sampling MMCMs, LED ---"
 set raw_net [pin_net pps_sync_ctrl_0/pps_async]
-set expected_raw_pins [list \
-    pps_sync_ctrl_0/pps_async \
-    util_ds_buf_0/BUFG_I]
-set expected_raw_ports [list pps_comp_in]
 set raw_ok [expr {$raw_net ne "" &&
-                  [lists_equal [pin_paths_on_net $raw_net] $expected_raw_pins] &&
-                  [lists_equal [port_names_on_net $raw_net] $expected_raw_ports]}]
-record_check $raw_ok \
-             "raw AJ13 reaches only BUFG_I and pps_sync_ctrl_0/pps_async"
+                  [lists_equal [pin_paths_on_net $raw_net] \
+                               [list pps_sync_ctrl_0/pps_async]] &&
+                  [lists_equal [port_names_on_net $raw_net] [list pps_in]]}]
+record_check $raw_ok "pps_in reaches only pps_sync_ctrl_0/pps_async"
 
-set legacy_net [pin_net util_ds_buf_0/BUFG_O]
-set expected_legacy_pins [list \
-    adc_to_udp_stream_A/pps_comp \
-    adc_to_udp_stream_B/pps_comp \
-    adc_to_udp_stream_C/pps_comp \
-    adc_to_udp_stream_D/pps_comp \
-    util_ds_buf_0/BUFG_O]
-set expected_legacy_ports [list led_0]
-set legacy_ok [expr {$legacy_net ne "" &&
-                     [lists_equal [pin_paths_on_net $legacy_net] \
-                                  $expected_legacy_pins] &&
-                     [lists_equal [port_names_on_net $legacy_net] \
-                                  $expected_legacy_ports] &&
-                     $legacy_net ne $raw_net}]
-record_check $legacy_ok \
-             "legacy BUFG output still reaches LED0 and all four UDP PPS inputs"
+foreach {tile streams} {0 {C D} 2 {A B}} {
+    set strobe_net [pin_net pps_sync_ctrl_0/tile${tile}_pps]
+    set expected [list pps_sync_ctrl_0/tile${tile}_pps]
+    foreach s $streams {
+        lappend expected adc_to_udp_stream_$s/pps_tile
+    }
+    record_check [expr {$strobe_net ne "" &&
+                        [lists_equal [pin_paths_on_net $strobe_net] $expected] &&
+                        [llength [port_names_on_net $strobe_net]] == 0}] \
+                 "tile$tile PPS strobe reaches only streams [join $streams {, }]"
+
+    set tile_clk_net [pin_net pps_sync_ctrl_0/tile${tile}_clk]
+    record_check [expr {$tile_clk_net ne "" &&
+                        $tile_clk_net eq [pin_net clk_wiz_pps$tile/clk_in1] &&
+                        $tile_clk_net eq [pin_net rfdc/clk_adc$tile]}] \
+                 "clk_wiz_pps$tile is driven by the tile $tile ADC clock"
+    record_check [expr {[pin_net clk_wiz_pps$tile/clk_out1] ne "" &&
+                        [pin_net clk_wiz_pps$tile/clk_out1] eq
+                        [pin_net pps_sync_ctrl_0/tile${tile}_fast_clk]}] \
+                 "clk_wiz_pps$tile drives tile${tile}_fast_clk"
+    record_check [expr {[pin_net clk_wiz_pps$tile/locked] ne "" &&
+                        [pin_net clk_wiz_pps$tile/locked] eq
+                        [pin_net pps_sync_ctrl_0/tile${tile}_fast_locked] &&
+                        [pin_net clk_wiz_pps$tile/reset] ne "" &&
+                        [pin_net clk_wiz_pps$tile/reset] eq
+                        [pin_net pps_sync_ctrl_0/tile${tile}_fast_reset]}] \
+                 "clk_wiz_pps$tile lock and reset connect to pps_sync_ctrl_0"
+}
+
+set led_net [pin_net pps_sync_ctrl_0/pps_led]
+record_check [expr {$led_net ne "" &&
+                    [lists_equal [port_names_on_net $led_net] [list led_0]]}] \
+             "LED0 shows the synchronized PPS level"
 
 puts "\n--- 5. Controlled RFDC reset nets ---"
 set tile0_controlled_net [pin_net pps_sync_ctrl_0/tile0_controlled_resetn]

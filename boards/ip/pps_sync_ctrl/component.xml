@@ -33,7 +33,7 @@
       </spirit:portMaps>
       <spirit:parameters>
         <spirit:parameter><spirit:name>WIZ_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.WIZ_DATA_WIDTH">32</spirit:value></spirit:parameter>
-        <spirit:parameter><spirit:name>WIZ_NUM_REG</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.WIZ_NUM_REG">9</spirit:value></spirit:parameter>
+        <spirit:parameter><spirit:name>WIZ_NUM_REG</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.WIZ_NUM_REG">14</spirit:value></spirit:parameter>
         <spirit:parameter><spirit:name>SUPPORTS_NARROW_BURST</spirit:name><spirit:value spirit:format="long" spirit:id="BUSIFPARAM_VALUE.S00_AXI.SUPPORTS_NARROW_BURST">0</spirit:value></spirit:parameter>
       </spirit:parameters>
     </spirit:busInterface>
@@ -104,6 +104,20 @@
       <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile2_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
       <spirit:parameters><spirit:parameter><spirit:name>ASSOCIATED_RESET</spirit:name><spirit:value spirit:id="BUSIFPARAM_VALUE.TILE2_CLK.ASSOCIATED_RESET">tile2_base_resetn</spirit:value></spirit:parameter></spirit:parameters>
     </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE0_FAST_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile0_fast_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+    </spirit:busInterface>
+    <spirit:busInterface>
+      <spirit:name>TILE2_FAST_CLK</spirit:name>
+      <spirit:busType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock" spirit:version="1.0"/>
+      <spirit:abstractionType spirit:vendor="xilinx.com" spirit:library="signal" spirit:name="clock_rtl" spirit:version="1.0"/>
+      <spirit:slave/>
+      <spirit:portMaps><spirit:portMap><spirit:logicalPort><spirit:name>CLK</spirit:name></spirit:logicalPort><spirit:physicalPort><spirit:name>tile2_fast_clk</spirit:name></spirit:physicalPort></spirit:portMap></spirit:portMaps>
+    </spirit:busInterface>
   </spirit:busInterfaces>
   <spirit:memoryMaps>
     <spirit:memoryMap>
@@ -125,6 +139,11 @@
         <spirit:register><spirit:name>ARM_GENERATION</spirit:name><spirit:addressOffset>24</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
         <spirit:register><spirit:name>PPS_SEQUENCE</spirit:name><spirit:addressOffset>28</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
         <spirit:register><spirit:name>ERROR_STATUS</spirit:name><spirit:addressOffset>32</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+        <spirit:register><spirit:name>PHASE_ADJUST</spirit:name><spirit:addressOffset>36</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-write</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE0_PPS</spirit:name><spirit:addressOffset>40</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE0_EDGE_COUNT</spirit:name><spirit:addressOffset>44</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE2_PPS</spirit:name><spirit:addressOffset>48</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
+        <spirit:register><spirit:name>TILE2_EDGE_COUNT</spirit:name><spirit:addressOffset>52</spirit:addressOffset><spirit:size spirit:format="long">32</spirit:size><spirit:access>read-only</spirit:access></spirit:register>
       </spirit:addressBlock>
     </spirit:memoryMap>
   </spirit:memoryMaps>
@@ -159,13 +178,22 @@
       <spirit:port><spirit:name>timing_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>timing_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>pps_async</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>pps_led</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile0_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile0_base_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile0_controlled_resetn</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile0_started</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_pps</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_fast_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_fast_locked</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile0_fast_reset</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile2_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile2_base_resetn</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
       <spirit:port><spirit:name>tile2_controlled_resetn</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_pps</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_fast_clk</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_fast_locked</spirit:name><spirit:wire><spirit:direction>in</spirit:direction></spirit:wire></spirit:port>
+      <spirit:port><spirit:name>tile2_fast_reset</spirit:name><spirit:wire><spirit:direction>out</spirit:direction></spirit:wire></spirit:port>
     </spirit:ports>
     <spirit:modelParameters>
       <spirit:modelParameter spirit:dataType="integer"><spirit:name>C_S00_AXI_DATA_WIDTH</spirit:name><spirit:value spirit:format="long" spirit:resolve="generated" spirit:id="MODELPARAM_VALUE.C_S00_AXI_DATA_WIDTH">32</spirit:value></spirit:modelParameter>
@@ -178,14 +206,20 @@
   <spirit:fileSets>
     <spirit:fileSet>
       <spirit:name>xilinx_verilogsynthesis_view_fileset</spirit:name>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_edge.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl_tile.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_status_cdc.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_mmcm_reset.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl_axi.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
     </spirit:fileSet>
     <spirit:fileSet>
       <spirit:name>xilinx_verilogbehavioralsimulation_view_fileset</spirit:name>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_edge.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl_tile.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_status_cdc.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
+      <spirit:file><spirit:name>hdl/pps_sync_ctrl_mmcm_reset.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
       <spirit:file><spirit:name>hdl/pps_sync_ctrl_axi.v</spirit:name><spirit:fileType>verilogSource</spirit:fileType></spirit:file>
     </spirit:fileSet>
     <spirit:fileSet>

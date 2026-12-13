@@ -1,15 +1,19 @@
 """Driver for the PPS synchronization controller (``pps_sync_ctrl_0``).
 
 The controller coordinates the RFDC tile-0 and tile-2 stream resets so both
-tiles start on the same PPS edge. It boots in bypass, where the controlled
-resets follow their base resets and the design behaves like the legacy one.
+tiles start on the same PPS edge. Each tile detects the PPS edge on its own
+clock, sampled at 8x that clock, and reports the fast cycle (``phase``, 0-7)
+at which the edge reached its tile; ``PHASE_ADJUST`` delays each tile's edge
+by 0-7 fast cycles to keep ``phase`` away from the 7-to-0 wrap. It boots in
+bypass, where the controlled resets follow their base resets and the design
+behaves like the legacy one.
 
 Register map (``boards/ip/pps_sync_ctrl/README.md``):
 
 ==========  ==================  ======  ==========================================
 Offset      Register            Access  Fields
 ==========  ==================  ======  ==========================================
-``0x00``    ``ID_VERSION``      RO      ``0x50530002``
+``0x00``    ``ID_VERSION``      RO      ``0x50530003``
 ``0x04``    ``CONTROL``         RW      bit 0 ``BYPASS`` (reset 1)
 ``0x08``    ``COMMAND``         WO      bit 0 arm, bit 1 disarm, bit 2 clear errors
 ``0x0c``    ``STATUS``          RO      bit 0 both armed, bit 1 arm pending,
@@ -19,8 +23,14 @@ Offset      Register            Access  Fields
 ``0x14``    ``TILE2_STATUS``    RO      as ``TILE0_STATUS``
 ``0x18``    ``ARM_GENERATION``  RO      [7:0] issued arm generation
 ``0x1c``    ``PPS_SEQUENCE``    RO      accepted PPS sequence
-``0x20``    ``ERROR_STATUS``    RW1C    bit 0 late arm, bit 1 generation mismatch,
-                                        bit 2 invalid command
+``0x20``    ``ERROR_STATUS``    RW1C    bit 0 late arm (never set), bit 1 generation
+                                        mismatch, bit 2 invalid command
+``0x24``    ``PHASE_ADJUST``    RW      [2:0] tile 0, [10:8] tile 2 (fast cycles)
+``0x28``    ``TILE0_PPS``       RO      [2:0] phase, bit 3 near the wrap (0 or 7),
+                                        bit 4 edge seen, bit 5 fast clock locked
+``0x2c``    ``TILE0_EDGE_COUNT``RO      PPS edges detected by tile 0
+``0x30``    ``TILE2_PPS``       RO      as ``TILE0_PPS``
+``0x34``    ``TILE2_EDGE_COUNT``RO      PPS edges detected by tile 2
 ==========  ==================  ======  ==========================================
 
 A command write's AXI response returns only after the controller's timing
@@ -33,7 +43,7 @@ import time
 from dataclasses import asdict, dataclass
 
 IP_NAME = "pps_sync_ctrl_0"
-ID_VERSION = 0x5053_0002
+ID_VERSION = 0x5053_0003
 
 REG_ID_VERSION = 0x00
 REG_CONTROL = 0x04
@@ -44,6 +54,19 @@ REG_TILE2_STATUS = 0x14
 REG_ARM_GENERATION = 0x18
 REG_PPS_SEQUENCE = 0x1C
 REG_ERROR_STATUS = 0x20
+REG_PHASE_ADJUST = 0x24
+REG_TILE0_PPS = 0x28
+REG_TILE0_EDGE_COUNT = 0x2C
+REG_TILE2_PPS = 0x30
+REG_TILE2_EDGE_COUNT = 0x34
+
+# Fast PPS sampling cycles per tile clock, and the fixed fast cycles from the
+# first sampling edge to the tile's toggle (pps_sync_ctrl_edge.v). The tile
+# clock edge that takes the PPS comes
+#   EDGE_LATENCY_FAST + phase_adjust + FAST_PER_TILE_CLOCK - phase
+# fast cycles after the first sampling edge.
+FAST_PER_TILE_CLOCK = 8
+EDGE_LATENCY_FAST = 4
 
 CONTROL_BYPASS = 0x1
 COMMAND_ARM = 0x1
@@ -76,6 +99,34 @@ class TileStatus:
 
 
 @dataclass(frozen=True)
+class TilePps:
+    """One tile's PPS edge detector: last edge phase, count and lock."""
+    phase: int
+    near_wrap: bool
+    edge_seen: bool
+    fast_locked: bool
+    edge_count: int
+    phase_adjust: int
+
+    @classmethod
+    def decode(cls, value, edge_count, phase_adjust):
+        return cls(
+            phase=value & 0x7,
+            near_wrap=bool(value & 0x8),
+            edge_seen=bool(value & 0x10),
+            fast_locked=bool(value & 0x20),
+            edge_count=edge_count,
+            phase_adjust=phase_adjust,
+        )
+
+    def fast_cycles_to_tile_edge(self):
+        """Fast cycles from the first PPS sampling edge to the tile clock
+        edge that took it (see EDGE_LATENCY_FAST)."""
+        return (EDGE_LATENCY_FAST + self.phase_adjust
+                + FAST_PER_TILE_CLOCK - self.phase)
+
+
+@dataclass(frozen=True)
 class PpsSyncStatus:
     bypass: bool
     both_armed: bool
@@ -87,6 +138,8 @@ class PpsSyncStatus:
     pps_sequence: int
     tile0: TileStatus
     tile2: TileStatus
+    tile0_pps: TilePps
+    tile2_pps: TilePps
     late_arm: bool
     generation_mismatch: bool
     invalid_command: bool
@@ -103,6 +156,8 @@ class PpsSyncStatus:
             "pps_sequence": self.pps_sequence,
             "tile0": asdict(self.tile0),
             "tile2": asdict(self.tile2),
+            "tile0_pps": asdict(self.tile0_pps),
+            "tile2_pps": asdict(self.tile2_pps),
             "errors": {
                 "late_arm": self.late_arm,
                 "generation_mismatch": self.generation_mismatch,
@@ -166,6 +221,26 @@ class PpsSyncCtrl:
     def disarm(self):
         self.write(REG_COMMAND, COMMAND_DISARM)
 
+    def phase_adjust(self):
+        """(tile 0, tile 2) PPS phase adjust in fast cycles."""
+        value = self.read(REG_PHASE_ADJUST)
+        return value & 0x7, (value >> 8) & 0x7
+
+    def set_phase_adjust(self, tile0, tile2):
+        if not (0 <= tile0 <= 7 and 0 <= tile2 <= 7):
+            raise ValueError("PPS phase adjust must be 0-7 fast cycles")
+        self.write(REG_PHASE_ADJUST, (tile2 << 8) | tile0)
+
+    def tile_pps(self):
+        """(tile 0, tile 2) PPS edge detector status."""
+        adjust0, adjust2 = self.phase_adjust()
+        return (
+            TilePps.decode(self.read(REG_TILE0_PPS),
+                           self.read(REG_TILE0_EDGE_COUNT), adjust0),
+            TilePps.decode(self.read(REG_TILE2_PPS),
+                           self.read(REG_TILE2_EDGE_COUNT), adjust2),
+        )
+
     def clear_errors(self, mask=ERROR_ALL):
         """Clear sticky errors (write-one-to-clear on ERROR_STATUS)."""
         self.write(REG_ERROR_STATUS, mask & ERROR_ALL)
@@ -177,6 +252,7 @@ class PpsSyncCtrl:
     def status(self):
         status = self.read(REG_STATUS)
         errors = self.errors()
+        tile0_pps, tile2_pps = self.tile_pps()
         return PpsSyncStatus(
             bypass=self.bypass,
             both_armed=bool(status & 0x01),
@@ -188,6 +264,8 @@ class PpsSyncCtrl:
             pps_sequence=self.read(REG_PPS_SEQUENCE),
             tile0=TileStatus.decode(self.read(REG_TILE0_STATUS)),
             tile2=TileStatus.decode(self.read(REG_TILE2_STATUS)),
+            tile0_pps=tile0_pps,
+            tile2_pps=tile2_pps,
             late_arm=bool(errors & ERROR_LATE_ARM),
             generation_mismatch=bool(errors & ERROR_GENERATION_MISMATCH),
             invalid_command=bool(errors & ERROR_INVALID_COMMAND),

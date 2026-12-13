@@ -82,7 +82,7 @@ module adc_to_udp_stream_axi_tb;
     reg m00_axis_tready;
 
     // PPS
-    reg pps_comp;
+    reg pps_tile;
 
     // DUT instantiation
     adc_to_udp_stream #(
@@ -133,7 +133,7 @@ module adc_to_udp_stream_axi_tb;
         .dst_ip(32'hC0A8_0401),
         .dst_mac(48'h0C42_A1B2_C3D4),
         .dst_valid(1'b1),
-        .pps_comp(pps_comp)
+        .pps_tile(pps_tile)
     );
 
     // Clock generation: S00 156.25 MHz
@@ -171,7 +171,7 @@ module adc_to_udp_stream_axi_tb;
         s00_axi_aresetn = 0;
         s01_axis_aresetn = 0;
         m00_axis_aresetn = 0;
-        pps_comp = 0;
+        pps_tile = 0;
 
         s00_axi_awaddr = {C_S00_AXI_ADDR_WIDTH{1'b0}};
         s00_axi_awprot = 3'h0;
@@ -542,13 +542,13 @@ module adc_to_udp_stream_axi_tb;
         clear_s00_master_signals();
         repeat(10) @(posedge s00_axi_aclk);
 
-        // Pulse pps_comp aligned to S01 clock for reliable edge detection.
+        // Pulse pps_tile aligned to S01 clock for reliable edge detection.
         @(posedge s01_axis_aclk);
         #1;
-        pps_comp = 1;
+        pps_tile = 1;
         @(posedge s01_axis_aclk);
         @(posedge s01_axis_aclk);
-        pps_comp = 0;
+        pps_tile = 0;
         @(posedge s01_axis_aclk);
 
         // Wait for all CDC sync to complete (at least 10 us is more than enough)
@@ -604,8 +604,8 @@ module adc_to_udp_stream_axi_tb;
             join
             // Pulse PPS three times, then check the settled counts
             repeat (3) begin
-                @(posedge s01_axis_aclk); pps_comp = 1;
-                repeat (4) @(posedge s01_axis_aclk); pps_comp = 0;
+                @(posedge s01_axis_aclk); pps_tile = 1;
+                repeat (4) @(posedge s01_axis_aclk); pps_tile = 0;
                 repeat (20) @(posedge s01_axis_aclk);
             end
             #2000;

@@ -6,8 +6,11 @@
 //  asynchronous PPS and unrelated AXI, timing, and tile clocks. Checks the
 //  register map and reset defaults, WSTRB merge, AW/W ordering, B/R
 //  backpressure, invalid commands and RW1C error clearing, repeated arm,
-//  arm/PPS start, missing and late PPS, AXI-only reset recovery, and
-//  randomized clock ratios. Prints PPS_SYNC_CTRL_AXI_PASS on success.
+//  arm/PPS start, missing PPS, a tile that takes the arm late, the
+//  per-tile PPS registers (edge count, phase, lock) and PHASE_ADJUST,
+//  AXI-only reset recovery, and randomized clock ratios. Each tile clock is
+//  divided from a fast clock at 8x, as the MMCM makes it on the board.
+//  Prints PPS_SYNC_CTRL_AXI_PASS on success.
 //  Run by sim_pps_sync_ctrl_axi.bash.
 //
 ///////////////////////////////////////////////////////////////////////////////
@@ -28,6 +31,13 @@ module pps_sync_ctrl_axi_tb;
     localparam [6:0] REG_ARM_GENERATION = 7'h18;
     localparam [6:0] REG_PPS_SEQUENCE = 7'h1c;
     localparam [6:0] REG_ERROR_STATUS = 7'h20;
+    localparam [6:0] REG_PHASE_ADJUST = 7'h24;
+    localparam [6:0] REG_TILE0_PPS = 7'h28;
+    localparam [6:0] REG_TILE0_EDGE_COUNT = 7'h2c;
+    localparam [6:0] REG_TILE2_PPS = 7'h30;
+    localparam [6:0] REG_TILE2_EDGE_COUNT = 7'h34;
+    localparam [6:0] REG_INVALID = 7'h38;
+    localparam [31:0] ID_VERSION = 32'h5053_0003;
 
     // Clocks: AXI 156.25 MHz, timing 100 MHz; tile half periods (ns) are
     // changed by the test to vary clock ratios
@@ -35,8 +45,15 @@ module pps_sync_ctrl_axi_tb;
     reg timing_clk = 1'b0;
     reg tile0_clk = 1'b0;
     reg tile2_clk = 1'b0;
+    reg tile0_fast_clk = 1'b0;
+    reg tile2_fast_clk = 1'b0;
     integer tile0_half_period = 3;
     integer tile2_half_period = 7;
+    integer tile0_div = 0;
+    integer tile2_div = 0;
+    wire tile0_pps;
+    wire tile2_pps;
+    wire pps_led;
 
     // Resets and asynchronous PPS input
     reg axi_resetn = 1'b0;
@@ -102,7 +119,12 @@ module pps_sync_ctrl_axi_tb;
     reg [1:0] held_rresp = 2'b00;
 
     // Device under test: AXI wrapper with the controller core inside
-    pps_sync_ctrl_axi dut (
+    pps_sync_ctrl_axi #(
+        .GO_GUARD_CYCLES(20),
+        .GO_LATE_CYCLES(100000),
+        .PPS_ABSENT_CYCLES(100001),
+        .QUAL_CYCLES(6)
+    ) dut (
         .s00_axi_aclk(axi_clk),
         .s00_axi_aresetn(axi_resetn),
         .s00_axi_awaddr(axi_awaddr),
@@ -127,19 +149,43 @@ module pps_sync_ctrl_axi_tb;
         .timing_clk(timing_clk),
         .timing_resetn(timing_resetn),
         .pps_async(pps_async),
+        .pps_led(pps_led),
         .tile0_clk(tile0_clk),
         .tile0_base_resetn(tile0_base_resetn),
         .tile0_controlled_resetn(tile0_controlled_resetn),
+        .tile0_pps(tile0_pps),
+        .tile0_fast_clk(tile0_fast_clk),
+        .tile0_fast_locked(1'b1),
+        .tile0_fast_reset(),
         .tile2_clk(tile2_clk),
         .tile2_base_resetn(tile2_base_resetn),
-        .tile2_controlled_resetn(tile2_controlled_resetn)
+        .tile2_controlled_resetn(tile2_controlled_resetn),
+        .tile2_pps(tile2_pps),
+        .tile2_fast_clk(tile2_fast_clk),
+        .tile2_fast_locked(1'b1),
+        .tile2_fast_reset()
     );
 
     // Clock generators
     always #3.2 axi_clk = ~axi_clk;
     always #5 timing_clk = ~timing_clk;
-    always #(tile0_half_period) tile0_clk = ~tile0_clk;
-    always #(tile2_half_period) tile2_clk = ~tile2_clk;
+    // Fast clocks at 8x each tile clock; the tile clocks divide them
+    always #(tile0_half_period / 8.0) tile0_fast_clk = ~tile0_fast_clk;
+    always #(tile2_half_period / 8.0) tile2_fast_clk = ~tile2_fast_clk;
+    always @(posedge tile0_fast_clk) begin
+        tile0_div = tile0_div + 1;
+        if (tile0_div == 4) begin
+            tile0_div = 0;
+            tile0_clk = ~tile0_clk;
+        end
+    end
+    always @(posedge tile2_fast_clk) begin
+        tile2_div = tile2_div + 1;
+        if (tile2_div == 4) begin
+            tile2_div = 0;
+            tile2_clk = ~tile2_clk;
+        end
+    end
 
     // Log a failure message and count it
     task automatic fail_test;
@@ -531,6 +577,22 @@ module pps_sync_ctrl_axi_tb;
             pps_async = 1'b1;
             #(high_width);
             pps_async = 1'b0;
+            #(60);                  // low time that qualifies the next edge
+        end
+    endtask
+
+    // Wait until both tiles have taken the go event for the current arm
+    task automatic wait_for_go;
+        integer timeout;
+        begin
+            timeout = 0;
+            while (!(dut.core.tile0_controller.go &&
+                     dut.core.tile2_controller.go) && (timeout < 2000)) begin
+                @(posedge timing_clk);
+                timeout = timeout + 1;
+            end
+            if (!(dut.core.tile0_controller.go && dut.core.tile2_controller.go))
+                fail_test("go event did not reach both tiles");
         end
     endtask
 
@@ -566,6 +628,7 @@ module pps_sync_ctrl_axi_tb;
         integer releases_before;
         begin
             axi_arm();
+            wait_for_go();
             releases_before = release_count;
             track_release = 1'b1;
             emit_pps(phase_delay, high_width);
@@ -595,7 +658,7 @@ module pps_sync_ctrl_axi_tb;
         wait_axi_cycles(30);
 
         // Complete register map and bypass-safe reset defaults.
-        expect_register(REG_ID_VERSION, 32'h5053_0002, "ID_VERSION");
+        expect_register(REG_ID_VERSION, ID_VERSION, "ID_VERSION");
         expect_register(REG_CONTROL, 32'h0000_0001, "CONTROL reset default");
         expect_register(REG_COMMAND, 32'h0000_0000, "COMMAND read value");
         expect_register(REG_STATUS, 32'h0000_0000, "STATUS reset default");
@@ -609,7 +672,11 @@ module pps_sync_ctrl_axi_tb;
                         "PPS_SEQUENCE reset default");
         expect_register(REG_ERROR_STATUS, 32'h0000_0000,
                         "ERROR_STATUS reset default");
-        expect_register(7'h24, 32'h0000_0000, "invalid address read");
+        expect_register(REG_PHASE_ADJUST, 32'h0000_0000,
+                        "PHASE_ADJUST reset default");
+        expect_register(REG_TILE0_EDGE_COUNT, 32'h0000_0000,
+                        "TILE0_EDGE_COUNT reset default");
+        expect_register(REG_INVALID, 32'h0000_0000, "invalid address read");
         if (!tile0_controlled_resetn || !tile2_controlled_resetn)
             fail_test("AXI reset default held an RFDC reset");
 
@@ -636,14 +703,19 @@ module pps_sync_ctrl_axi_tb;
         axi_write_hold_bready(REG_CONTROL, 32'h1, 4'h1, 5);
         expect_register(REG_CONTROL, 32'h1, "BREADY stalled write");
         axi_read_stall(REG_ID_VERSION, 5, read_data);
-        check_equal(read_data, 32'h5053_0002, "RREADY stalled read");
+        check_equal(read_data, ID_VERSION, "RREADY stalled read");
         axi_read_stall(7'h7c, 4, read_data);
         check_equal(read_data, 32'h0, "stalled invalid-address read");
         axi_write_same_cycle(REG_ID_VERSION, 32'hdead_beef, 4'hf);
-        expect_register(REG_ID_VERSION, 32'h5053_0002,
+        expect_register(REG_ID_VERSION, ID_VERSION,
                         "write to read-only register");
-        axi_write_same_cycle(7'h24, 32'hffff_ffff, 4'hf);
-        expect_register(7'h24, 32'h0, "write to invalid address");
+        axi_write_same_cycle(REG_INVALID, 32'hffff_ffff, 4'hf);
+        expect_register(REG_INVALID, 32'h0, "write to invalid address");
+        axi_write_same_cycle(REG_PHASE_ADJUST, 32'hffff_ffff, 4'hf);
+        expect_register(REG_PHASE_ADJUST, 32'h0000_0707,
+                        "PHASE_ADJUST keeps bits [2:0] and [10:8]");
+        axi_write_same_cycle(REG_PHASE_ADJUST, 32'h0000_0503, 4'hf);
+        expect_register(REG_PHASE_ADJUST, 32'h0000_0503, "PHASE_ADJUST write");
         $display("PASS: AXI ordering/backpressure/map checks");
 
         // Enter controlled mode. Mode alone must not hold reset.
@@ -712,6 +784,7 @@ module pps_sync_ctrl_axi_tb;
         pps_async = 1'b1;
         wait_timing_cycles(12);
         axi_arm();
+        wait_for_go();
         wait_timing_cycles(20);
         axi_read(REG_STATUS, read_data);
         if (read_data[2])
@@ -734,33 +807,56 @@ module pps_sync_ctrl_axi_tb;
             fail_test("missing PPS did not preserve armed wait");
         axi_disarm();
 
-        // Partial acknowledgement rejects the edge and sets LATE_ARM.
+        // A tile in base reset cannot take the arm: no start on the next
+        // PPS. It takes the pending arm when released, and both then start
+        // together on a later edge. LATE_ARM is never set.
         tile2_base_resetn = 1'b0;
         wait_timing_cycles(5);
         axi_write_same_cycle(REG_COMMAND, 32'h1, 4'hf);
         emit_pps(1, 26);
-        poll_register(REG_ERROR_STATUS, 32'h1, 32'h1,
-                      "partial arm did not set LATE_ARM");
+        wait_timing_cycles(15);
         if (dut.core.tile0_started || dut.core.tile2_started)
             fail_test("partial arm caused a tile start");
         tile2_base_resetn = 1'b1;
-        wait_timing_cycles(25);
+        wait_for_go();
         emit_pps(2, 25);
-        wait_timing_cycles(15);
-        axi_read(REG_STATUS, read_data);
-        if (read_data[2])
-            fail_test("late rejected arm accepted PPS without rearm");
+        poll_register(REG_STATUS, 32'h4, 32'h4,
+                      "arm taken after base reset did not start");
+        axi_read(REG_ERROR_STATUS, read_data);
+        if (read_data[0])
+            fail_test("LATE_ARM was set");
+        axi_disarm();
 
-        // Add INVALID_CMD, then prove bitwise RW1C preserves LATE_ARM.
+        // Per-tile PPS registers: one count per PPS, edge seen, locked
+        axi_read(REG_TILE0_EDGE_COUNT, generation_before);
+        axi_read(REG_TILE2_EDGE_COUNT, generation_after);
+        emit_pps(3, 27);
+        emit_pps(4, 27);
+        wait_axi_cycles(60);
+        axi_read(REG_TILE0_EDGE_COUNT, read_data);
+        check_equal(read_data, generation_before + 2, "TILE0_EDGE_COUNT +2");
+        axi_read(REG_TILE2_EDGE_COUNT, read_data);
+        check_equal(read_data, generation_after + 2, "TILE2_EDGE_COUNT +2");
+        axi_read(REG_TILE0_PPS, read_data);
+        if (read_data[5:4] != 2'b11)
+            fail_test("TILE0_PPS did not report edge seen and locked");
+        axi_read(REG_TILE2_PPS, read_data);
+        if (read_data[5:4] != 2'b11)
+            fail_test("TILE2_PPS did not report edge seen and locked");
+        if (read_data[3] != ((read_data[2:0] == 3'd0) || (read_data[2:0] == 3'd7)))
+            fail_test("TILE2_PPS near-boundary flag does not match its phase");
+        axi_write_same_cycle(REG_PHASE_ADJUST, 32'h0, 4'hf);
+
+        // Add INVALID_CMD; RW1C of another bit leaves it, its own bit clears.
         axi_write_same_cycle(REG_COMMAND, 32'h3, 4'hf);
-        poll_register(REG_ERROR_STATUS, 32'h5, 32'h5,
-                      "combined sticky errors did not set");
-        axi_write_same_cycle(REG_ERROR_STATUS, 32'h4, 4'h1);
-        poll_register(REG_ERROR_STATUS, 32'h5, 32'h1,
-                      "selective RW1C did not preserve LATE_ARM");
+        poll_register(REG_ERROR_STATUS, 32'h5, 32'h4,
+                      "invalid command error did not set");
         axi_write_same_cycle(REG_ERROR_STATUS, 32'h1, 4'h1);
+        poll_register(REG_ERROR_STATUS, 32'h5, 32'h4,
+                      "RW1C of another bit cleared INVALID_CMD");
+        axi_write_same_cycle(REG_ERROR_STATUS, 32'h4, 4'h1);
         poll_register(REG_ERROR_STATUS, 32'h5, 32'h0,
-                      "LATE_ARM RW1C did not clear");
+                      "INVALID_CMD RW1C did not clear");
         // A fresh arm after clearing the errors starts normally
         axi_capture(6, 29);
         axi_disarm();

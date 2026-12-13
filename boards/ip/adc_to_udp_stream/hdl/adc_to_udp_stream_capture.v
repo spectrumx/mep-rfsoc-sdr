@@ -17,9 +17,11 @@
 //   valid beats received, and records each fill's first-sample ADC clock
 //   count for the radio header.
 //
-// pps_comp is the raw PPS input. Its edge is detected against one register
-// stage (pps_comp_q), as in the original design; it is not synchronized
-// further.
+// pps_tile is this tile's PPS strobe from pps_sync_ctrl: one cycle of this
+// clock per PPS edge, already synchronized and placed on a known tile clock
+// edge. Its rising edge (against pps_tile_q) counts the PPS and latches the
+// PPS clock count, so every stream on a tile sees the same edge on the same
+// clock.
 //
 // Ping-pong select: buffer_select picks FIFO 1 while FIFO 0 is full, using
 // FIFO 0's prog_full (this clock) and fifo_0_full_reg, a register of the
@@ -66,7 +68,7 @@ module adc_to_udp_stream_capture #
     input  wire        enable_next_pps,
 
     // Raw PPS input
-    input  wire        pps_comp,
+    input  wire        pps_tile,
 
     // S01 stream handshake (data goes straight to the FIFOs)
     input  wire        s_axis_tvalid,
@@ -118,12 +120,12 @@ module adc_to_udp_stream_capture #
     wire [63:0] adc_clk_count;                  // ADC clock cycles since rstn release
     reg [31:0] pps_count;                       // Count PPS rising edges
     reg [63:0] pps_clock_count;                 // ADC clock count of the latest PPS edge
-    reg pps_comp_q;                             // pps_comp one clock earlier
+    reg pps_tile_q;                             // pps_tile one clock earlier
 
     initial begin
         pps_count = 32'h0;
         pps_detect = 1'b0;
-        pps_comp_q = 1'b0;
+        pps_tile_q = 1'b0;
         pps_clock_count = 64'd0;
     end
 
@@ -139,7 +141,7 @@ module adc_to_udp_stream_capture #
     // PPS counter, PPS clock count and the armed next-PPS detect
     always @(posedge clk or negedge rstn) begin
         if(!rstn) begin
-            pps_comp_q = 1'b0;
+            pps_tile_q = 1'b0;
             pps_count <= 32'h0;
             pps_clock_count <= 64'h0;
             pps_detect <= 1'b0;
@@ -153,7 +155,7 @@ module adc_to_udp_stream_capture #
             end else if (pps_detect && !enable_next_pps) begin
                 pps_detect <= 1'b0;
             // Check for rising edge of PPS
-            end else if (pps_comp && !pps_comp_q) begin
+            end else if (pps_tile && !pps_tile_q) begin
                 pps_count <= pps_count + 1;
                 pps_clock_count <= adc_clk_count;
 
@@ -164,7 +166,7 @@ module adc_to_udp_stream_capture #
             end
 
             // PPS one clock earlier, for the edge detect
-            pps_comp_q <= pps_comp;
+            pps_tile_q <= pps_tile;
         end
     end
 

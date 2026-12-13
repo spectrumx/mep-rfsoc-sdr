@@ -7,9 +7,11 @@
 //  Covers immediate, legacy PPS-gated, dual-gated, and RFDC-only modes. The
 //  scoreboard checks tile and lane tags, sample-zero first writes (all but
 //  legacy mode), gap-free samples, packet completion, and dual vs RFDC-only
-//  payload equality. Also covers missing and late PPS, repeated arm,
-//  base-reset loss, mode changes, and randomized clocks, latency, PPS phase,
-//  and reset order. Prints PPS_RFDC_UDP_INTEGRATION_PASS on success.
+//  payload equality. Also covers missing PPS, repeated arm, a tile that
+//  takes the arm late, base-reset loss, mode changes, and randomized clocks,
+//  latency, PPS phase, and reset order. Each tile clock is divided from a
+//  fast clock at 8x, as the MMCM makes it on the board.
+//  Prints PPS_RFDC_UDP_INTEGRATION_PASS on success.
 //  Run by sim_pps_rfdc_udp_integration.bash, also part of
 //  make -C boards/ip pps_regression.
 //
@@ -33,8 +35,12 @@ module pps_rfdc_udp_integration_tb;
     reg timing_clk = 1'b0;
     reg tile0_clk = 1'b0;
     reg tile2_clk = 1'b0;
+    reg tile0_fast_clk = 1'b0;
+    reg tile2_fast_clk = 1'b0;
     integer tile0_half_period = 3;
     integer tile2_half_period = 5;
+    integer tile0_div = 0;
+    integer tile2_div = 0;
 
     // Resets and controller command inputs (timing_clk domain)
     reg timing_resetn = 1'b0;
@@ -123,11 +129,22 @@ module pps_rfdc_udp_integration_tb;
     pps_sync_ctrl #(
         .GENERATION_WIDTH(8),
         .PPS_SEQUENCE_WIDTH(32),
-        .CDC_SYNC_STAGES(3)
+        .CDC_SYNC_STAGES(3),
+        .GO_GUARD_CYCLES(20),
+        .GO_LATE_CYCLES(100000),
+        .PPS_ABSENT_CYCLES(100001),
+        .QUAL_CYCLES(6)
     ) dut (
         .timing_clk(timing_clk),
         .timing_resetn(timing_resetn),
         .pps_async(pps_async),
+        .pps_level(),
+        .tile0_fast_clk(tile0_fast_clk),
+        .tile0_fast_locked(1'b1),
+        .tile0_phase_adjust(3'd0),
+        .tile2_fast_clk(tile2_fast_clk),
+        .tile2_fast_locked(1'b1),
+        .tile2_phase_adjust(3'd5),
         .bypass(bypass),
         .arm_cmd(arm_cmd),
         .disarm_cmd(disarm_cmd),
@@ -142,6 +159,10 @@ module pps_rfdc_udp_integration_tb;
         .tile0_started_timing(tile0_started_timing),
         .tile0_arm_generation(tile0_arm_generation),
         .tile0_accepted_pps_sequence(tile0_accepted_pps_sequence),
+        .tile0_pps_strobe(),
+        .tile0_edge_count(),
+        .tile0_edge_phase(),
+        .tile0_edge_valid(),
         .tile2_clk(tile2_clk),
         .tile2_base_resetn(tile2_base_resetn),
         .tile2_controlled_resetn(tile2_controlled_resetn),
@@ -151,6 +172,10 @@ module pps_rfdc_udp_integration_tb;
         .tile2_started_timing(tile2_started_timing),
         .tile2_arm_generation(tile2_arm_generation),
         .tile2_accepted_pps_sequence(tile2_accepted_pps_sequence),
+        .tile2_pps_strobe(),
+        .tile2_edge_count(),
+        .tile2_edge_phase(),
+        .tile2_edge_valid(),
         .arm_generation(arm_generation),
         .pps_sequence(pps_sequence),
         .accepted_pps_sequence(accepted_pps_sequence),
@@ -228,8 +253,22 @@ module pps_rfdc_udp_integration_tb;
 
     // Clock generators
     always #5 timing_clk = ~timing_clk;
-    always #(tile0_half_period) tile0_clk = ~tile0_clk;
-    always #(tile2_half_period) tile2_clk = ~tile2_clk;
+    always #(tile0_half_period / 8.0) tile0_fast_clk = ~tile0_fast_clk;
+    always #(tile2_half_period / 8.0) tile2_fast_clk = ~tile2_fast_clk;
+    always @(posedge tile0_fast_clk) begin
+        tile0_div = tile0_div + 1;
+        if (tile0_div == 4) begin
+            tile0_div = 0;
+            tile0_clk = ~tile0_clk;
+        end
+    end
+    always @(posedge tile2_fast_clk) begin
+        tile2_div = tile2_div + 1;
+        if (tile2_div == 4) begin
+            tile2_div = 0;
+            tile2_clk = ~tile2_clk;
+        end
+    end
 
     // Log a failure tagged with the scenario number
     task automatic fail;
@@ -386,6 +425,15 @@ module pps_rfdc_udp_integration_tb;
                 $fatal(1, "timeout waiting for both_armed");
             if (tile0_controlled_resetn || tile2_controlled_resetn)
                 fail("arm did not suppress both RFDC tiles");
+            // The go event follows once the guard time after a PPS is over
+            timeout = 0;
+            while (!(dut.tile0_controller.go && dut.tile2_controller.go) &&
+                   timeout < 2000) begin
+                @(posedge timing_clk);
+                timeout = timeout + 1;
+            end
+            if (!(dut.tile0_controller.go && dut.tile2_controller.go))
+                $fatal(1, "timeout waiting for the go event");
         end
     endtask
 
@@ -437,6 +485,7 @@ module pps_rfdc_udp_integration_tb;
             pps_async = 1'b1;
             #(width_ns);
             pps_async = 1'b0;
+            #(60);                  // low time that qualifies the next edge
         end
     endtask
 
@@ -647,33 +696,36 @@ module pps_rfdc_udp_integration_tb;
         issue_disarm();
         scenario_active = 1'b0;
 
-        // A PPS arriving before the arm handshake completes is rejected. A
-        // fresh arm after clearing the sticky error must recover normally.
+        // A PPS before both tiles hold the arm starts nothing. The tile held
+        // in base reset takes the pending arm when released; both then start
+        // together on a later PPS. late_arm_error is never set.
         scenario_id = scenario_id + 1;
         reset_scenario(MODE_RFDC, 2, 2, 0, 0);
-        // Hold tile 2 in base reset so only tile 0 can acknowledge the arm
         tile2_base_resetn = 1'b0;
         wait_timing_cycles(6);
         issue_arm();
         wait_for_tile0_armed();
+        software_capture_enable = 1'b1;
         emit_pps(0, 24);
         wait_timing_cycles(40);
-        if (!late_arm_error)
-            fail("late arm did not set late_arm_error");
         if (both_started || (tile0_tvalid != 0) || (tile2_tvalid != 0) ||
             (write_count[0] != 0) || (write_count[2] != 0))
-            fail("late arm allowed a partial stream start");
+            fail("a PPS before both tiles held the arm started a stream");
         tile2_base_resetn = 1'b1;
-        wait_for_cmd_ready();
-        issue_disarm();
-        clear_errors();
+        wait_for_both_armed();
+        emit_pps(3, 26);
+        wait_for_both_started();
         if (late_arm_error)
-            fail("late-arm error did not clear");
+            fail("late_arm_error was set");
+        wait_for_packet_set();
+        issue_disarm();
         scenario_active = 1'b0;
         run_mode(MODE_RFDC, 2, 2, 4, 27, 1'b0, 1'b0);
 
-        // Losing one base reset while armed invalidates coordination. Neither
-        // tile may emit data, and a clean reinitialization must recover.
+        // Losing one tile's base reset after the go event: that tile loses
+        // its arm and does not start or send data (the other tile may start
+        // alone; software checks both_started). A clean reinitialization
+        // must recover.
         scenario_id = scenario_id + 1;
         reset_scenario(MODE_DUAL, 5, 3, 2, 3);
         issue_arm();
@@ -684,10 +736,9 @@ module pps_rfdc_udp_integration_tb;
         wait_timing_cycles(16);
         emit_pps(2, 28);
         wait_timing_cycles(30);
-        if (!late_arm_error)
-            fail("base-reset arm loss did not reject PPS");
-        if (both_started || (write_count[0] != 0) || (write_count[2] != 0))
-            fail("base-reset arm loss allowed partial stream data");
+        if (both_started || tile0_started || (write_count[0] != 0) ||
+            (write_count[1] != 0))
+            fail("base-reset arm loss let the reset tile start");
         software_capture_enable = 1'b0;
         tile0_base_resetn = 1'b1;
         wait_for_cmd_ready();

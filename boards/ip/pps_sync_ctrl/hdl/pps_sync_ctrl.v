@@ -4,20 +4,30 @@
 // PPS-aligned reset release for two RFDC tile clock domains
 //
 // Arms two pps_sync_ctrl_tile instances (tile 0 and tile 2) with a new arm
-// generation, then releases both controlled resets from the same accepted
-// PPS. Clock domains: timing_clk (commands, PPS detection, errors) and
-// tile0_clk / tile2_clk (one tile controller each).
+// generation, then releases both controlled resets on the same PPS edge.
+// Each tile detects the PPS edge on its own clock (pps_sync_ctrl_edge, at
+// 8x the tile clock), so the release is a fixed number of tile clocks after
+// the edge, plus the edge's measured position within the clock. The timing
+// domain only decides which edge: once both tiles hold the arm, it sends a
+// go event at least GO_GUARD_CYCLES after a PPS edge and no later than
+// GO_LATE_CYCLES (or at any time once the PPS has been absent for
+// PPS_ABSENT_CYCLES), so both tiles take the go well inside one second and
+// start on the next edge.
 //
-// CDC: pps_async is synchronized once into timing_clk. Arm/disarm commands
-// and accepted-PPS events cross to each tile as xpm_cdc_handshake bundles.
-// The controlled-mode level and the generation-mismatch clear cross with
-// xpm_cdc_single / xpm_cdc_pulse; one-bit tile state returns to timing_clk
-// through xpm_cdc_single.
+// Clock domains: timing_clk (commands, go timing, PPS count, errors),
+// tile0_clk / tile2_clk (one tile controller each) and tile0_fast_clk /
+// tile2_fast_clk (PPS sampling, 8x each tile clock).
+//
+// CDC: pps_async is synchronized into timing_clk (count and go timing only)
+// and into each fast clock. Arm/disarm commands and go events cross to each
+// tile as xpm_cdc_handshake bundles. The controlled-mode level and the
+// generation-mismatch clear cross with xpm_cdc_single / xpm_cdc_pulse;
+// one-bit tile state returns to timing_clk through xpm_cdc_single.
 //
 // Reset/boot: controlled mode is enabled only when timing_resetn is high
 // and bypass is low; otherwise each controlled reset follows its base
-// reset. A PPS that arrives before both tiles acknowledge the arm sets
-// late_arm_error, is not forwarded, and requires a new arm.
+// reset. late_arm_error is kept in the status for compatibility and is
+// never set: an arm waits for the next valid go time instead.
 //
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -32,12 +42,28 @@ module pps_sync_ctrl #(
     // Arm generation and PPS counter widths, XPM synchronizer depth
     parameter integer GENERATION_WIDTH = 8,
     parameter integer PPS_SEQUENCE_WIDTH = 32,
-    parameter integer CDC_SYNC_STAGES = 3
+    parameter integer CDC_SYNC_STAGES = 3,
+    // Go window in timing_clk cycles (defaults for about 97 MHz) and the
+    // fast-clock low time that qualifies a PPS rising edge
+    parameter integer GO_GUARD_CYCLES = 97000,          // 1 ms after an edge
+    parameter integer GO_LATE_CYCLES = 87000000,        // 0.9 s after an edge
+    parameter integer PPS_ABSENT_CYCLES = 145000000,    // 1.5 s: PPS absent
+    parameter integer QUAL_CYCLES = 8192                // 32 us at 256 MHz
 ) (
     // Timing clock domain and asynchronous PPS input
     input  wire                              timing_clk,
     input  wire                              timing_resetn,
     input  wire                              pps_async,
+    output wire                              pps_level,   // synchronized PPS
+
+    // Fast PPS sampling clocks (8x each tile clock) and their MMCM locks;
+    // phase adjust per tile (0-7 fast cycles, quasi-static)
+    input  wire                              tile0_fast_clk,
+    input  wire                              tile0_fast_locked,
+    input  wire [2:0]                        tile0_phase_adjust,
+    input  wire                              tile2_fast_clk,
+    input  wire                              tile2_fast_locked,
+    input  wire [2:0]                        tile2_phase_adjust,
 
     // Timing-domain controls; arm/disarm are taken only when cmd_ready
     input  wire                              bypass,
@@ -56,6 +82,10 @@ module pps_sync_ctrl #(
     output wire                              tile0_started_timing,
     output wire [GENERATION_WIDTH-1:0]       tile0_arm_generation,
     output wire [PPS_SEQUENCE_WIDTH-1:0]     tile0_accepted_pps_sequence,
+    output wire                              tile0_pps_strobe,
+    output wire [31:0]                       tile0_edge_count,
+    output wire [2:0]                        tile0_edge_phase,
+    output wire                              tile0_edge_valid,
 
     // Tile 2 clock domain (*_timing outputs are synchronized to timing_clk)
     input  wire                              tile2_clk,
@@ -67,6 +97,10 @@ module pps_sync_ctrl #(
     output wire                              tile2_started_timing,
     output wire [GENERATION_WIDTH-1:0]       tile2_arm_generation,
     output wire [PPS_SEQUENCE_WIDTH-1:0]     tile2_accepted_pps_sequence,
+    output wire                              tile2_pps_strobe,
+    output wire [31:0]                       tile2_edge_count,
+    output wire [2:0]                        tile2_edge_phase,
+    output wire                              tile2_edge_valid,
 
     // Timing clock domain counters, status, and sticky errors
     output reg  [GENERATION_WIDTH-1:0]       arm_generation,
@@ -91,10 +125,19 @@ module pps_sync_ctrl #(
     localparam [1:0] TRANSFER_ASSERT = 2'd1;
     localparam [1:0] TRANSFER_RELEASE = 2'd2;
 
-    // PPS rising-edge detect in timing_clk
+    // PPS rising-edge detect in timing_clk (count and go timing only)
     wire pps_synchronized;
     reg pps_synchronized_d;
     wire pps_rising = pps_synchronized && !pps_synchronized_d;
+    assign pps_level = pps_synchronized;
+
+    // timing_clk cycles since the last PPS edge (saturating; starts
+    // saturated, as if the PPS were absent) and the go window
+    localparam integer SINCE_WIDTH = $clog2(PPS_ABSENT_CYCLES + 1);
+    reg [SINCE_WIDTH-1:0] since_pps;
+    wire go_window_open =
+        (since_pps >= GO_GUARD_CYCLES) &&
+        ((since_pps <= GO_LATE_CYCLES) || (since_pps >= PPS_ABSENT_CYCLES));
 
     // Command transfer to both tiles
     reg [1:0] command_state;
@@ -110,7 +153,7 @@ module pps_sync_ctrl #(
     wire tile0_command_ack;
     wire tile2_command_ack;
 
-    // Accepted PPS event transfer to both tiles
+    // Go event transfer to both tiles
     reg [1:0] event_state;
     reg [EVENT_WIDTH-1:0] event_payload;
     reg event_send;
@@ -123,11 +166,10 @@ module pps_sync_ctrl #(
     wire tile0_event_ack;
     wire tile2_event_ack;
 
-    // Arm tracking: pending (waiting for PPS), acknowledged by both tiles,
-    // and blocked after a late PPS
+    // Arm tracking: pending (waiting for the go window) and acknowledged by
+    // both tiles
     reg arm_pending_reg;
     reg both_arm_acknowledged;
-    reg arm_blocked;
 
     // Controlled-mode enable, error clear, and mismatch signals
     wire controlled_enable_timing = timing_resetn && !bypass;
@@ -297,6 +339,39 @@ module pps_sync_ctrl #(
         .dest_ack(tile2_event_ack)
     );
 
+    // Per-tile PPS edge detectors
+    pps_sync_ctrl_edge #(
+        .QUAL_CYCLES(QUAL_CYCLES),
+        .CDC_SYNC_STAGES(CDC_SYNC_STAGES)
+    ) tile0_edge (
+        .pps_async(pps_async),
+        .phase_adjust(tile0_phase_adjust),
+        .fast_clk(tile0_fast_clk),
+        .fast_locked(tile0_fast_locked),
+        .tile_clk(tile0_clk),
+        .tile_resetn(tile0_base_resetn),
+        .pps_strobe(tile0_pps_strobe),
+        .edge_count(tile0_edge_count),
+        .edge_phase(tile0_edge_phase),
+        .edge_valid(tile0_edge_valid)
+    );
+
+    pps_sync_ctrl_edge #(
+        .QUAL_CYCLES(QUAL_CYCLES),
+        .CDC_SYNC_STAGES(CDC_SYNC_STAGES)
+    ) tile2_edge (
+        .pps_async(pps_async),
+        .phase_adjust(tile2_phase_adjust),
+        .fast_clk(tile2_fast_clk),
+        .fast_locked(tile2_fast_locked),
+        .tile_clk(tile2_clk),
+        .tile_resetn(tile2_base_resetn),
+        .pps_strobe(tile2_pps_strobe),
+        .edge_count(tile2_edge_count),
+        .edge_phase(tile2_edge_phase),
+        .edge_valid(tile2_edge_valid)
+    );
+
     // Tile 0 stream-reset controller
     pps_sync_ctrl_tile #(
         .GENERATION_WIDTH(GENERATION_WIDTH),
@@ -306,6 +381,7 @@ module pps_sync_ctrl #(
         .tile_base_resetn(tile0_base_resetn),
         .controlled_enable(tile0_controlled_enable),
         .clear_errors(tile0_clear_errors),
+        .pps_strobe(tile0_pps_strobe),
         .command_req(tile0_command_req),
         .command_payload(tile0_command_payload),
         .command_ack(tile0_command_ack),
@@ -329,6 +405,7 @@ module pps_sync_ctrl #(
         .tile_base_resetn(tile2_base_resetn),
         .controlled_enable(tile2_controlled_enable),
         .clear_errors(tile2_clear_errors),
+        .pps_strobe(tile2_pps_strobe),
         .command_req(tile2_command_req),
         .command_payload(tile2_command_payload),
         .command_ack(tile2_command_ack),
@@ -371,10 +448,11 @@ module pps_sync_ctrl #(
         .src_clk(tile2_clk), .src_in(tile2_mismatch), .dest_clk(timing_clk),
         .dest_out(tile2_mismatch_timing));
 
-    // Timing-domain command, PPS event, and error control
+    // Timing-domain command, go event, and error control
     always @(posedge timing_clk or negedge timing_resetn) begin
         if (!timing_resetn) begin
             pps_synchronized_d <= 1'b0;
+            since_pps <= PPS_ABSENT_CYCLES;
             pps_sequence <= {PPS_SEQUENCE_WIDTH{1'b0}};
             accepted_pps_sequence <= {PPS_SEQUENCE_WIDTH{1'b0}};
             arm_generation <= {GENERATION_WIDTH{1'b0}};
@@ -387,11 +465,14 @@ module pps_sync_ctrl #(
             event_send <= 1'b0;
             arm_pending_reg <= 1'b0;
             both_arm_acknowledged <= 1'b0;
-            arm_blocked <= 1'b0;
             late_arm_error <= 1'b0;
             invalid_command_error <= 1'b0;
         end else begin
             pps_synchronized_d <= pps_synchronized;
+            if (pps_rising)
+                since_pps <= {SINCE_WIDTH{1'b0}};
+            else if (since_pps < PPS_ABSENT_CYCLES)
+                since_pps <= since_pps + 1'b1;
 
             // Clear late-arm (mask bit 0) and invalid-command (bit 2) errors.
             // Bit 1 reaches the tiles through the clear_errors pulse transfers.
@@ -420,7 +501,6 @@ module pps_sync_ctrl #(
                         command_state <= TRANSFER_ASSERT;
                         arm_pending_reg <= 1'b1;
                         both_arm_acknowledged <= 1'b0;
-                        arm_blocked <= 1'b0;
                     // Disarm: resend the current generation
                     end else if (disarm_cmd && !arm_cmd &&
                                  (event_state == TRANSFER_IDLE)) begin
@@ -430,7 +510,6 @@ module pps_sync_ctrl #(
                         command_state <= TRANSFER_ASSERT;
                         arm_pending_reg <= 1'b0;
                         both_arm_acknowledged <= 1'b0;
-                        arm_blocked <= 1'b0;
                     // Arm and disarm together, arm in bypass, or event busy
                     end else if (arm_cmd || disarm_cmd) begin
                         invalid_command_error <= 1'b1;
@@ -457,14 +536,14 @@ module pps_sync_ctrl #(
                 end
             endcase
 
-            // Event transfer: on the first PPS after both tiles acknowledge the
-            // arm, send {arm generation, PPS sequence} to both tiles
+            // Go transfer: once both tiles hold the arm and the go window is
+            // open, send {arm generation, PPS sequence of the next edge}
             case (event_state)
                 TRANSFER_IDLE: begin
                     event_send <= 1'b0;
-                    if (pps_rising && arm_pending_reg &&
+                    if (go_window_open && !pps_rising && arm_pending_reg &&
                         both_arm_acknowledged && tile0_armed_timing &&
-                        tile2_armed_timing && !arm_blocked) begin
+                        tile2_armed_timing) begin
                         event_payload <= {
                             arm_generation,
                             pps_sequence +
@@ -496,22 +575,9 @@ module pps_sync_ctrl #(
             endcase
 
             // Count every synchronized PPS rising edge
-            if (pps_rising) begin
+            if (pps_rising)
                 pps_sequence <= pps_sequence +
                     {{(PPS_SEQUENCE_WIDTH-1){1'b0}}, 1'b1};
-
-                // An arm that has not been acknowledged by both domains at
-                // this timing edge is deliberately rejected. Rearming selects
-                // a later PPS and prevents the two tiles choosing differently.
-                if ((arm_pending_reg || (cmd_ready && arm_cmd)) &&
-                    !(both_arm_acknowledged && tile0_armed_timing &&
-                      tile2_armed_timing)) begin
-                    late_arm_error <= 1'b1;
-                    arm_blocked <= 1'b1;
-                    arm_pending_reg <= 1'b0;
-                    both_arm_acknowledged <= 1'b0;
-                end
-            end
 
             // Commands while busy, or arm and disarm together, are invalid
             if ((arm_cmd || disarm_cmd) && !cmd_ready)
@@ -523,7 +589,6 @@ module pps_sync_ctrl #(
             if (bypass) begin
                 arm_pending_reg <= 1'b0;
                 both_arm_acknowledged <= 1'b0;
-                arm_blocked <= 1'b0;
             end
         end
     end

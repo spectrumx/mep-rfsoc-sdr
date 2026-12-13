@@ -2,13 +2,25 @@
 // pps_sync_ctrl_tb.sv
 //
 //  Self-checking testbench for pps_sync_ctrl (controller core, no AXI)
-//  Drives the discrete command inputs with an asynchronous PPS and two
-//  unrelated tile clocks. Checks bypass boot, PPS event counting across
-//  phases and widths, arm/PPS reset release on a tile clock edge, base-reset
-//  authority, missing/late PPS and late-arm rejection, one release per arm,
-//  and randomized clock ratios; prints a tile-0 PPS-to-release latency
-//  histogram. Prints PPS_SYNC_CTRL_CORE_PASS on success.
-//  Run by sim_pps_sync_ctrl.bash.
+//  Drives the discrete command inputs with an asynchronous PPS, two
+//  unrelated tile clocks and a fast clock at 8x each tile clock. Checks:
+//  - bypass boot and controlled idle leave the stream resets released;
+//  - each tile's edge detector gives exactly one strobe per qualified PPS
+//    edge (none for an edge without the qualifying low time, none for a PPS
+//    already high), and counts edges;
+//  - the PPS-to-strobe time matches the documented formula
+//    (4 + phase_adjust + 8 - edge_phase fast cycles, plus less than one fast
+//    cycle) for PPS phases swept across the tile clock and every
+//    phase_adjust value;
+//  - arm, go and start: both tiles start on the same PPS edge, release one
+//    tile cycle after their strobe on a tile clock edge, report the same
+//    accepted sequence, and start once per arm;
+//  - the go window: no go within GO_GUARD_CYCLES of an edge, and none
+//    between GO_LATE_CYCLES and PPS_ABSENT_CYCLES, so the next edge is used;
+//  - missing PPS, disarm, base-reset and bypass behavior;
+//  - an unlocked fast clock gives no strobes and no false strobe on relock;
+//  - randomized tile clock ratios and PPS phases.
+//  Prints PPS_SYNC_CTRL_CORE_PASS on success. Run by sim_pps_sync_ctrl.bash.
 //
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -16,30 +28,42 @@
 
 module pps_sync_ctrl_tb;
 
-    // Controller parameters
+    // Controller parameters, with short windows for simulation
     localparam integer GENERATION_WIDTH = 8;
     localparam integer PPS_SEQUENCE_WIDTH = 32;
+    localparam integer GO_GUARD_CYCLES = 20;
+    localparam integer GO_LATE_CYCLES = 300;
+    localparam integer PPS_ABSENT_CYCLES = 600;
+    localparam integer QUAL_CYCLES = 6;
 
-    // Clocks: timing_clk is 100 MHz; tile half periods (ns) are changed by
-    // the test to vary clock ratios
+    // Clocks: timing_clk is 100 MHz. Each tile clock is divided from its
+    // fast clock (8x), so tile edges fall on fast edges as with the MMCM.
     reg timing_clk = 1'b0;
+    reg tile0_fast_clk = 1'b0;
+    reg tile2_fast_clk = 1'b0;
     reg tile0_clk = 1'b0;
     reg tile2_clk = 1'b0;
-    integer tile0_half_period = 3;
-    integer tile2_half_period = 5;
+    real tile0_fast_half = 0.375;       // tile0 period 6 ns
+    real tile2_fast_half = 0.625;       // tile2 period 10 ns
+    integer tile0_div = 0;
+    integer tile2_div = 0;
 
-    // Resets and controller command inputs (timing_clk domain). PPS starts
-    // high and the controller boots in bypass
+    // Resets, locks, command inputs (timing_clk domain) and phase adjust
     reg timing_resetn = 1'b0;
     reg tile0_base_resetn = 1'b0;
     reg tile2_base_resetn = 1'b0;
+    reg tile0_fast_locked = 1'b1;
+    reg tile2_fast_locked = 1'b1;
     reg pps_async = 1'b1;
     reg bypass = 1'b1;
     reg arm_cmd = 1'b0;
     reg disarm_cmd = 1'b0;
     reg [2:0] clear_error_mask = 3'b000;
+    reg [2:0] tile0_phase_adjust = 3'd0;
+    reg [2:0] tile2_phase_adjust = 3'd0;
 
     // DUT outputs
+    wire pps_level;
     wire cmd_ready;
     wire tile0_controlled_resetn;
     wire tile2_controlled_resetn;
@@ -51,6 +75,14 @@ module pps_sync_ctrl_tb;
     wire [GENERATION_WIDTH-1:0] tile2_arm_generation;
     wire [PPS_SEQUENCE_WIDTH-1:0] tile0_accepted_pps_sequence;
     wire [PPS_SEQUENCE_WIDTH-1:0] tile2_accepted_pps_sequence;
+    wire tile0_pps_strobe;
+    wire tile2_pps_strobe;
+    wire [31:0] tile0_edge_count;
+    wire [31:0] tile2_edge_count;
+    wire [2:0] tile0_edge_phase;
+    wire [2:0] tile2_edge_phase;
+    wire tile0_edge_valid;
+    wire tile2_edge_valid;
     wire [GENERATION_WIDTH-1:0] arm_generation;
     wire [PPS_SEQUENCE_WIDTH-1:0] pps_sequence;
     wire [PPS_SEQUENCE_WIDTH-1:0] accepted_pps_sequence;
@@ -61,49 +93,49 @@ module pps_sync_ctrl_tb;
     wire invalid_command_error;
     wire generation_mismatch_error;
 
-    // Error count, clock cycle counters, and tile-0 release latency stats
+    // Error count and loop variables
     integer error_count = 0;
-    integer tile0_cycle_count = 0;
-    integer tile2_cycle_count = 0;
-    integer release_count = 0;
-    integer latency_start_cycle = 0;
-    integer latency_min = 1000000;
-    integer latency_max = 0;
-    integer latency_samples = 0;
-    integer latency_histogram [0:63];
-    integer observed_latency;
-    // Loop index / PPS sequence snapshot and PPS stimulus variables
     integer i;
-    integer phase;
-    integer random_phase;
-    integer random_width;
-    // Time of the last tile clock edge, for reset-release alignment checks
-    time last_tile0_posedge = 0;
-    time last_tile2_posedge = 0;
-    // Latency tracking enable, state-coverage flags, and previous armed
-    // state for disarm detection
-    reg track_release = 1'b0;
-    reg seen_bypass_tile0 = 1'b0;
-    reg seen_bypass_tile2 = 1'b0;
-    reg seen_armed_tile0 = 1'b0;
-    reg seen_armed_tile2 = 1'b0;
-    reg seen_started_tile0 = 1'b0;
-    reg seen_started_tile2 = 1'b0;
-    reg seen_disarmed_tile0 = 1'b0;
-    reg seen_disarmed_tile2 = 1'b0;
-    reg seen_late_arm_error = 1'b0;
-    reg previous_tile0_armed = 1'b0;
-    reg previous_tile2_armed = 1'b0;
+    integer k;
+    integer n;
+    integer count_before;
+    integer tile0_strobes = 0;
+    integer tile2_strobes = 0;
+    integer tile0_releases = 0;
+    integer tile2_releases = 0;
+    integer start_edge_tile0;
+    integer start_edge_tile2;
+    real offset;
+    real residue;
+    real fast_period;
+    realtime pps_rise_time = 0;
+    realtime tile0_strobe_time = 0;
+    realtime tile2_strobe_time = 0;
+    realtime last_tile0_posedge = 0;
+    realtime last_tile2_posedge = 0;
+    reg check_formula = 1'b0;
+    integer formula_checks = 0;
 
-    // Device under test: controller core with 3-stage CDC synchronizers
+    // Device under test
     pps_sync_ctrl #(
         .GENERATION_WIDTH(GENERATION_WIDTH),
         .PPS_SEQUENCE_WIDTH(PPS_SEQUENCE_WIDTH),
-        .CDC_SYNC_STAGES(3)
+        .CDC_SYNC_STAGES(3),
+        .GO_GUARD_CYCLES(GO_GUARD_CYCLES),
+        .GO_LATE_CYCLES(GO_LATE_CYCLES),
+        .PPS_ABSENT_CYCLES(PPS_ABSENT_CYCLES),
+        .QUAL_CYCLES(QUAL_CYCLES)
     ) dut (
         .timing_clk(timing_clk),
         .timing_resetn(timing_resetn),
         .pps_async(pps_async),
+        .pps_level(pps_level),
+        .tile0_fast_clk(tile0_fast_clk),
+        .tile0_fast_locked(tile0_fast_locked),
+        .tile0_phase_adjust(tile0_phase_adjust),
+        .tile2_fast_clk(tile2_fast_clk),
+        .tile2_fast_locked(tile2_fast_locked),
+        .tile2_phase_adjust(tile2_phase_adjust),
         .bypass(bypass),
         .arm_cmd(arm_cmd),
         .disarm_cmd(disarm_cmd),
@@ -118,6 +150,10 @@ module pps_sync_ctrl_tb;
         .tile0_started_timing(),
         .tile0_arm_generation(tile0_arm_generation),
         .tile0_accepted_pps_sequence(tile0_accepted_pps_sequence),
+        .tile0_pps_strobe(tile0_pps_strobe),
+        .tile0_edge_count(tile0_edge_count),
+        .tile0_edge_phase(tile0_edge_phase),
+        .tile0_edge_valid(tile0_edge_valid),
         .tile2_clk(tile2_clk),
         .tile2_base_resetn(tile2_base_resetn),
         .tile2_controlled_resetn(tile2_controlled_resetn),
@@ -127,6 +163,10 @@ module pps_sync_ctrl_tb;
         .tile2_started_timing(),
         .tile2_arm_generation(tile2_arm_generation),
         .tile2_accepted_pps_sequence(tile2_accepted_pps_sequence),
+        .tile2_pps_strobe(tile2_pps_strobe),
+        .tile2_edge_count(tile2_edge_count),
+        .tile2_edge_phase(tile2_edge_phase),
+        .tile2_edge_valid(tile2_edge_valid),
         .arm_generation(arm_generation),
         .pps_sequence(pps_sequence),
         .accepted_pps_sequence(accepted_pps_sequence),
@@ -141,95 +181,89 @@ module pps_sync_ctrl_tb;
     // Clock generators
     always #5 timing_clk = ~timing_clk;
     always begin
-        #(tile0_half_period) tile0_clk = ~tile0_clk;
+        #(tile0_fast_half) tile0_fast_clk = ~tile0_fast_clk;
     end
     always begin
-        #(tile2_half_period) tile2_clk = ~tile2_clk;
+        #(tile2_fast_half) tile2_fast_clk = ~tile2_fast_clk;
+    end
+    always @(posedge tile0_fast_clk) begin
+        tile0_div = tile0_div + 1;
+        if (tile0_div == 4) begin
+            tile0_div = 0;
+            tile0_clk = ~tile0_clk;
+        end
+    end
+    always @(posedge tile2_fast_clk) begin
+        tile2_div = tile2_div + 1;
+        if (tile2_div == 4) begin
+            tile2_div = 0;
+            tile2_clk = ~tile2_clk;
+        end
     end
 
-    // Tile 0 monitor: counts cycles, flags an unknown controlled reset, and
-    // records bypass, armed, started, and disarm coverage
+    // Tile edge times, strobe counts and widths
     always @(posedge tile0_clk) begin
-        tile0_cycle_count = tile0_cycle_count + 1;
-        last_tile0_posedge = $time;
-        if (tile0_base_resetn &&
-            ((tile0_controlled_resetn !== 1'b0) &&
-             (tile0_controlled_resetn !== 1'b1))) begin
-            $error("tile0 controlled reset is unknown at %0t", $time);
+        last_tile0_posedge = $realtime;
+        if (tile0_base_resetn && (tile0_controlled_resetn !== 1'b0) &&
+            (tile0_controlled_resetn !== 1'b1)) begin
+            $error("tile0 controlled reset is unknown at %0t", $realtime);
             error_count = error_count + 1;
         end
-        if (tile0_base_resetn) begin
-            if (bypass && tile0_controlled_resetn)
-                seen_bypass_tile0 = 1'b1;
-            if (tile0_armed && !tile0_started)
-                seen_armed_tile0 = 1'b1;
-            if (tile0_started)
-                seen_started_tile0 = 1'b1;
-            if (previous_tile0_armed && !tile0_armed)
-                seen_disarmed_tile0 = 1'b1;
-            previous_tile0_armed = tile0_armed;
-        end
     end
-
-    // Tile 2 monitor: same checks and coverage as tile 0
     always @(posedge tile2_clk) begin
-        tile2_cycle_count = tile2_cycle_count + 1;
-        last_tile2_posedge = $time;
-        if (tile2_base_resetn &&
-            ((tile2_controlled_resetn !== 1'b0) &&
-             (tile2_controlled_resetn !== 1'b1))) begin
-            $error("tile2 controlled reset is unknown at %0t", $time);
+        last_tile2_posedge = $realtime;
+        if (tile2_base_resetn && (tile2_controlled_resetn !== 1'b0) &&
+            (tile2_controlled_resetn !== 1'b1)) begin
+            $error("tile2 controlled reset is unknown at %0t", $realtime);
             error_count = error_count + 1;
         end
-        if (tile2_base_resetn) begin
-            if (bypass && tile2_controlled_resetn)
-                seen_bypass_tile2 = 1'b1;
-            if (tile2_armed && !tile2_started)
-                seen_armed_tile2 = 1'b1;
-            if (tile2_started)
-                seen_started_tile2 = 1'b1;
-            if (previous_tile2_armed && !tile2_armed)
-                seen_disarmed_tile2 = 1'b1;
-            previous_tile2_armed = tile2_armed;
+    end
+    always @(posedge tile0_pps_strobe) begin
+        tile0_strobes = tile0_strobes + 1;
+        tile0_strobe_time = $realtime;
+    end
+    always @(posedge tile2_pps_strobe) begin
+        tile2_strobes = tile2_strobes + 1;
+        tile2_strobe_time = $realtime;
+    end
+    // A strobe lasts exactly one tile cycle
+    always @(negedge tile0_pps_strobe) begin
+        if ((tile0_strobe_time > 0.0) &&
+            ((($realtime - tile0_strobe_time) - 16.0 * tile0_fast_half > 0.02) ||
+             (($realtime - tile0_strobe_time) - 16.0 * tile0_fast_half < -0.02))) begin
+            $error("tile0 strobe width %f at %f", $realtime - tile0_strobe_time, $realtime);
+            error_count = error_count + 1;
         end
     end
 
-    // Record late_arm_error for coverage
-    always @(posedge timing_clk) begin
-        if (late_arm_error)
-            seen_late_arm_error = 1'b1;
-    end
-
-    // Controller-driven deassertion while armed must coincide with a local
-    // tile clock edge. Base-reset and bypass releases are intentionally exempt.
+    // Controlled releases while armed: on a tile clock edge, one tile cycle
+    // after that tile's strobe
     always @(posedge tile0_controlled_resetn) begin
         if (!bypass && tile0_base_resetn && tile0_armed) begin
-            if ($time != last_tile0_posedge) begin
-                $error("tile0 reset deasserted away from tile clock at %0t", $time);
+            tile0_releases = tile0_releases + 1;
+            if ($realtime != last_tile0_posedge) begin
+                $error("tile0 release away from tile clock at %0t", $realtime);
                 error_count = error_count + 1;
             end
-            // Record tile-0 cycles from the PPS emit to this release
-            if (track_release) begin
-                release_count = release_count + 1;
-                observed_latency = tile0_cycle_count - latency_start_cycle;
-                if (observed_latency < latency_min)
-                    latency_min = observed_latency;
-                if (observed_latency > latency_max)
-                    latency_max = observed_latency;
-                if ((observed_latency >= 0) && (observed_latency < 64))
-                    latency_histogram[observed_latency] =
-                        latency_histogram[observed_latency] + 1;
-                latency_samples = latency_samples + 1;
+            if ((($realtime - tile0_strobe_time) - 16.0 * tile0_fast_half > 0.02) ||
+                (($realtime - tile0_strobe_time) - 16.0 * tile0_fast_half < -0.02)) begin
+                $error("tile0 release %f after its strobe", $realtime - tile0_strobe_time);
+                error_count = error_count + 1;
             end
         end
     end
-
-    // Tile 2 alignment check (no latency tracking)
     always @(posedge tile2_controlled_resetn) begin
-        if (!bypass && tile2_base_resetn && tile2_armed &&
-            ($time != last_tile2_posedge)) begin
-            $error("tile2 reset deasserted away from tile clock at %0t", $time);
-            error_count = error_count + 1;
+        if (!bypass && tile2_base_resetn && tile2_armed) begin
+            tile2_releases = tile2_releases + 1;
+            if ($realtime != last_tile2_posedge) begin
+                $error("tile2 release away from tile clock at %0t", $realtime);
+                error_count = error_count + 1;
+            end
+            if ((($realtime - tile2_strobe_time) - 16.0 * tile2_fast_half > 0.02) ||
+                (($realtime - tile2_strobe_time) - 16.0 * tile2_fast_half < -0.02)) begin
+                $error("tile2 release %f after its strobe", $realtime - tile2_strobe_time);
+                error_count = error_count + 1;
+            end
         end
     end
 
@@ -245,17 +279,15 @@ module pps_sync_ctrl_tb;
         end
     endtask
 
-    // Wait a number of timing_clk rising edges
     task automatic wait_timing_cycles;
         input integer count;
-        integer n;
+        integer c;
         begin
-            for (n = 0; n < count; n = n + 1)
+            for (c = 0; c < count; c = c + 1)
                 @(posedge timing_clk);
         end
     endtask
 
-    // Wait up to 1000 timing cycles for cmd_ready, else stop the simulation
     task automatic wait_for_cmd_ready;
         integer timeout;
         begin
@@ -264,13 +296,11 @@ module pps_sync_ctrl_tb;
                 @(posedge timing_clk);
                 timeout = timeout + 1;
             end
-            if (!cmd_ready) begin
+            if (!cmd_ready)
                 $fatal(1, "timeout waiting for cmd_ready");
-            end
         end
     endtask
 
-    // Pulse arm_cmd for one timing cycle once the controller is ready
     task automatic issue_arm;
         begin
             wait_for_cmd_ready();
@@ -281,8 +311,6 @@ module pps_sync_ctrl_tb;
         end
     endtask
 
-    // Pulse disarm_cmd, then wait for both tiles to leave armed and for
-    // cmd_ready
     task automatic issue_disarm;
         integer timeout;
         begin
@@ -302,29 +330,24 @@ module pps_sync_ctrl_tb;
         end
     endtask
 
-    // Wait for both_armed, then check both tiles are armed with the same
-    // generation and both controlled resets are asserted
-    task automatic wait_for_both_armed;
+    // Wait until both tiles hold the arm and have taken the go event
+    task automatic wait_for_go;
         integer timeout;
         begin
             timeout = 0;
-            while (!both_armed && (timeout < 1000)) begin
+            while (!(dut.tile0_controller.go && dut.tile2_controller.go) &&
+                   (timeout < 2000)) begin
                 @(posedge timing_clk);
                 timeout = timeout + 1;
             end
-            if (!both_armed)
-                $fatal(1, "timeout waiting for both_armed");
-            fail_if(!tile0_armed || !tile2_armed,
-                    "both_armed asserted without both local armed states");
-            fail_if(tile0_arm_generation != tile2_arm_generation,
-                    "tiles acknowledged different arm generations");
+            if (!(dut.tile0_controller.go && dut.tile2_controller.go))
+                $fatal(1, "timeout waiting for the go event");
+            fail_if(!both_armed, "go delivered without both_armed");
             fail_if(tile0_controlled_resetn || tile2_controlled_resetn,
                     "armed controller did not assert both stream resets");
         end
     endtask
 
-    // Wait for both_started, then check both resets are released and both
-    // tiles report the same accepted PPS sequence and arm generation
     task automatic wait_for_both_started;
         integer timeout;
         begin
@@ -337,312 +360,289 @@ module pps_sync_ctrl_tb;
                 $fatal(1, "timeout waiting for both_started");
             fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
                     "started controller did not release both resets");
-            fail_if(tile0_accepted_pps_sequence !=
-                    tile2_accepted_pps_sequence,
+            fail_if(tile0_accepted_pps_sequence != tile2_accepted_pps_sequence,
                     "tiles accepted different PPS sequences");
             fail_if(tile0_accepted_pps_sequence != accepted_pps_sequence,
-                    "tile PPS sequence differs from timing-domain acceptance");
-            fail_if(tile0_arm_generation != tile2_arm_generation,
-                    "started tiles report different arm generations");
+                    "tile PPS sequence differs from the go event");
             fail_if(generation_mismatch_error,
-                    "generation mismatch error asserted during valid capture");
+                    "generation mismatch error during a valid capture");
         end
     endtask
 
-    // Drive a PPS pulse phase_delay ns after a timing_clk edge for
-    // high_width ns, and mark the tile-0 cycle used as the latency start
+    // PPS pulse starting offset_ns after a timing_clk edge, high width_ns,
+    // followed by a low time long enough to qualify the next edge
     task automatic emit_pps;
-        input integer phase_delay;
-        input integer high_width;
+        input real offset_ns;
+        input integer width_ns;
         begin
             @(posedge timing_clk);
-            #(phase_delay);
-            latency_start_cycle = tile0_cycle_count;
+            #(offset_ns);
+            pps_rise_time = $realtime;
             pps_async = 1'b1;
-            #(high_width);
+            #(width_ns);
             pps_async = 1'b0;
+            #(40);
         end
     endtask
 
-    // Pulse clear_error_mask = 3'b111 for one timing cycle
-    task automatic clear_sticky_errors;
-        begin
-            @(negedge timing_clk);
-            clear_error_mask = 3'b111;
-            @(negedge timing_clk);
-            clear_error_mask = 3'b000;
-            wait_timing_cycles(2);
-        end
-    endtask
-
-    // Arm, send one PPS, wait for both started, and check tile 0 released
-    // its reset exactly once
+    // Arm, wait for the go event, send one PPS, and check both tiles
+    // started on it, once
     task automatic run_capture;
-        input integer phase_delay;
-        input integer high_width;
-        integer releases_before;
+        input real offset_ns;
+        input integer width_ns;
+        integer releases0;
+        integer releases2;
+        integer edges0;
+        integer edges2;
         begin
             issue_arm();
-            wait_for_both_armed();
-            releases_before = release_count;
-            track_release = 1'b1;
-            emit_pps(phase_delay, high_width);
+            wait_for_go();
+            releases0 = tile0_releases;
+            releases2 = tile2_releases;
+            edges0 = tile0_edge_count;
+            edges2 = tile2_edge_count;
+            emit_pps(offset_ns, width_ns);
             wait_for_both_started();
-            track_release = 1'b0;
-            fail_if(release_count != (releases_before + 1),
-                    "one arm did not cause exactly one tile0 reset release");
+            wait_timing_cycles(4);
+            fail_if(tile0_releases != releases0 + 1,
+                    "one arm did not release tile0 exactly once");
+            fail_if(tile2_releases != releases2 + 1,
+                    "one arm did not release tile2 exactly once");
+            fail_if((tile0_edge_count != edges0 + 1) ||
+                    (tile2_edge_count != edges2 + 1),
+                    "the start edge was not the next edge on both tiles");
         end
     endtask
 
     // Main test sequence
     initial begin
-        // Clear the latency histogram
-        for (i = 0; i < 64; i = i + 1)
-            latency_histogram[i] = 0;
-
-        // Keep logical resets active until after the Xilinx global simulation
-        // reset. PPS starts high to exercise the startup-high requirement.
         #150;
         tile0_base_resetn = 1'b1;
         tile2_base_resetn = 1'b1;
         timing_resetn = 1'b1;
 
-        // Bypass boot passes base resets through, and the startup-high PPS
-        // counts as exactly one event
+        // Bypass boot passes base resets through. PPS starts high: neither
+        // the timing count nor the tile detectors count it
         wait_timing_cycles(12);
         fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
                 "bypass boot did not pass base resets through");
-        fail_if(pps_sequence != 1,
-                "PPS already high at reset release did not create one event");
-        wait_timing_cycles(8);
-        fail_if(pps_sequence != 1,
-                "sustained PPS high created duplicate events");
+        fail_if((tile0_strobes != 0) || (tile2_strobes != 0),
+                "PPS high at boot created a tile strobe");
         pps_async = 1'b0;
         wait_timing_cycles(8);
-        $display("PASS: shell/default/bypass checks");
+        $display("PASS: bypass boot");
 
-        // Sweep every integer-nanosecond phase of the 10 ns timing clock.
-        for (phase = 0; phase < 10; phase = phase + 1) begin
-            i = pps_sequence;
-            emit_pps(phase, 21);
-            wait_timing_cycles(10);
-            fail_if(pps_sequence != (i + 1),
-                    "phase-swept PPS was missed or duplicated");
+        // One strobe and one count per qualified edge on both tiles
+        for (i = 0; i < 10; i = i + 1) begin
+            count_before = tile0_strobes;
+            n = tile2_strobes;
+            emit_pps(i + 0.13, 21 + i);
+            wait_timing_cycles(4);
+            fail_if(tile0_strobes != count_before + 1, "tile0 strobe count");
+            fail_if(tile2_strobes != n + 1, "tile2 strobe count");
         end
+        fail_if(tile0_edge_count != tile0_strobes, "tile0 edge count");
+        fail_if(tile2_edge_count != tile2_strobes, "tile2 edge count");
+        fail_if(!tile0_edge_valid || !tile2_edge_valid, "edge valid not set");
 
-        // A long pulse and two distinct pulses must produce one and two events.
-        i = pps_sequence;
-        emit_pps(3, 97);
-        wait_timing_cycles(10);
-        fail_if(pps_sequence != (i + 1),
-                "long PPS level created the wrong event count");
-        i = pps_sequence;
-        emit_pps(1, 24);
-        wait_timing_cycles(5);
-        emit_pps(7, 24);
-        wait_timing_cycles(10);
-        fail_if(pps_sequence != (i + 2),
-                "repeated valid PPS pulses created the wrong event count");
-        $display("PASS: asynchronous PPS phase/width/event checks");
+        // An edge without the qualifying low time is ignored
+        count_before = tile0_strobes;
+        @(posedge timing_clk);
+        pps_async = 1'b1;
+        #20;
+        pps_async = 1'b0;
+        #1.3;                       // shorter than QUAL_CYCLES fast cycles
+        pps_async = 1'b1;
+        #20;
+        pps_async = 1'b0;
+        #40;
+        wait_timing_cycles(4);
+        fail_if(tile0_strobes != count_before + 1,
+                "an unqualified edge was counted or the first was missed");
+        $display("PASS: edge detection and qualification");
 
-        // Enter controlled mode. The mode alone must not assert reset; arm does.
+        // Strobe timing formula on tile 0, PPS phase swept across the tile
+        // clock in quarter fast cycles, every phase adjust value
+        fast_period = 2.0 * tile0_fast_half;
+        for (k = 0; k < 8; k = k + 1) begin
+            tile0_phase_adjust = k;
+            wait_timing_cycles(4);
+            for (i = 0; i < 32; i = i + 1) begin
+                @(posedge tile0_clk);
+                #(i * fast_period / 4.0 + 0.011);
+                pps_rise_time = $realtime;
+                pps_async = 1'b1;
+                #25;
+                pps_async = 1'b0;
+                #40;
+                // Strobe rises one tile cycle after the edge that sampled
+                // the toggle
+                offset = (tile0_strobe_time - 8.0 * fast_period) - pps_rise_time;
+                residue = offset - (4 + k + 8 - tile0_edge_phase) * fast_period;
+                formula_checks = formula_checks + 1;
+                if (!((residue > 0.0) && (residue <= fast_period + 0.001))) begin
+                    $error("strobe formula: adjust %0d phase %0d offset %f residue %f",
+                           k, tile0_edge_phase, offset, residue);
+                    error_count = error_count + 1;
+                end
+            end
+        end
+        tile0_phase_adjust = 3'd0;
+        $display("PASS: strobe timing formula (%0d edges)", formula_checks);
+
+        // Controlled mode alone holds no reset; one arm, one start
         bypass = 1'b0;
         wait_timing_cycles(12);
         fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
-                "controlled idle mode asserted reset before arm");
+                "controlled idle asserted reset before arm");
+        #(GO_GUARD_CYCLES * 10 + 50);
+        run_capture(2.3, 27);
 
-        // One full arm/PPS/start capture in controlled mode
-        run_capture(2, 27);
+        // STARTED is sticky; a later PPS releases nothing more
+        n = tile0_releases;
+        emit_pps(4.7, 26);
+        wait_timing_cycles(8);
+        fail_if(!both_started, "STARTED was not sticky");
+        fail_if(tile0_releases != n, "a later PPS released again");
+        issue_disarm();
+        fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
+                "disarm did not leave stream resets released");
 
-        // Base reset while STARTED has direct authority, clears only the local
-        // controller, and returns to released controlled-idle after deassertion.
-        wait_for_cmd_ready();
+        // PPS already high at arm: only a later rising edge starts
+        @(negedge timing_clk);
+        pps_async = 1'b1;
+        #(GO_GUARD_CYCLES * 10 + 50);
+        issue_arm();
+        wait_for_go();
+        wait_timing_cycles(20);
+        fail_if(tile0_started || tile2_started,
+                "arming while PPS high reused an old edge");
+        pps_async = 1'b0;
+        #40;
+        emit_pps(3.1, 26);
+        wait_for_both_started();
+        issue_disarm();
+        $display("PASS: arm, go and start");
+
+        // Go guard: an arm right after an edge waits GO_GUARD_CYCLES
+        emit_pps(1.7, 25);
+        issue_arm();
+        wait_timing_cycles(6);
+        fail_if(dut.tile0_controller.go || dut.tile2_controller.go,
+                "go sent inside the guard time after an edge");
+        wait_for_go();
+        emit_pps(2.9, 25);
+        wait_for_both_started();
+        issue_disarm();
+
+        // Go late: an arm after GO_LATE_CYCLES (PPS still present) waits for
+        // the next edge, which does not start; the edge after it does
+        emit_pps(1.1, 25);
+        wait_timing_cycles(GO_LATE_CYCLES + 20);
+        issue_arm();
+        wait_timing_cycles(40);
+        fail_if(dut.tile0_controller.go || dut.tile2_controller.go,
+                "go sent late in the second");
+        emit_pps(2.2, 25);
+        wait_timing_cycles(6);
+        fail_if(tile0_started || tile2_started,
+                "the edge after a late arm started a tile");
+        wait_for_go();
+        emit_pps(3.3, 25);
+        wait_for_both_started();
+        issue_disarm();
+
+        // PPS absent: go is allowed, and the start waits for an edge
+        wait_timing_cycles(PPS_ABSENT_CYCLES + 10);
+        issue_arm();
+        wait_for_go();
+        wait_timing_cycles(60);
+        fail_if(tile0_started || tile2_started || tile0_controlled_resetn ||
+                tile2_controlled_resetn, "missing PPS released a tile");
+        emit_pps(5.5, 25);
+        wait_for_both_started();
+        issue_disarm();
+        $display("PASS: go window");
+
+        // Base reset while started clears only that tile
+        #(GO_GUARD_CYCLES * 10 + 50);
+        run_capture(6.1, 27);
         @(negedge tile0_clk);
         tile0_base_resetn = 1'b0;
         #1;
         fail_if(tile0_controlled_resetn,
                 "tile0 base reset did not assert controlled reset");
-        repeat (4) @(posedge tile0_clk);
-        @(negedge tile0_clk);
+        repeat (4) @(posedge tile0_fast_clk);
         tile0_base_resetn = 1'b1;
-        repeat (4) @(posedge tile0_clk);
+        repeat (8) @(posedge tile0_clk);
         fail_if(tile0_armed || tile0_started,
                 "tile0 base reset did not clear local state");
-        fail_if(!tile0_controlled_resetn,
-                "tile0 did not return to released idle after base reset");
-        fail_if(!tile2_started,
-                "tile0 base reset incorrectly cleared tile2 STARTED");
+        fail_if(!tile2_started, "tile0 base reset cleared tile2 STARTED");
         issue_disarm();
 
-        // PPS already high when armed is an old event and cannot start either
-        // tile. Only a later synchronized rising edge may release the resets.
-        i = pps_sequence;
-        @(negedge timing_clk);
-        pps_async = 1'b1;
-        wait_timing_cycles(12);
-        fail_if(pps_sequence != (i + 1),
-                "pre-arm high PPS did not create exactly one timing event");
-        issue_arm();
-        wait_for_both_armed();
-        wait_timing_cycles(15);
-        fail_if(tile0_started || tile2_started,
-                "arming while PPS high reused an old event");
-        pps_async = 1'b0;
-        wait_timing_cycles(8);
-        track_release = 1'b1;
-        emit_pps(3, 26);
-        wait_for_both_started();
-        track_release = 1'b0;
-        issue_disarm();
-
-        // Deterministically sweep relative tile-clock phases with unrelated
-        // timing, tile-0, and tile-2 clock periods.
-        tile0_half_period = 3;
-        tile2_half_period = 5;
-        for (phase = 0; phase < 12; phase = phase + 1) begin
-            run_capture(phase % 10, 23 + (phase % 4));
-            issue_disarm();
-        end
-        run_capture(1, 25);
-        $display("PASS: one-tile/reset release directed checks");
-
-        // STARTED is sticky and later PPS events cannot release again.
-        i = release_count;
-        track_release = 1'b1;
-        emit_pps(4, 26);
-        wait_timing_cycles(12);
-        track_release = 1'b0;
-        fail_if(!both_started, "STARTED was not sticky after a later PPS");
-        fail_if(release_count != i,
-                "one arm caused more than one reset release");
-        issue_disarm();
-        fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
-                "disarm did not leave stream resets released");
-
-        // Base reset while armed invalidates atomic coordination. A PPS after
-        // the timing domain observes the lost local state must be rejected.
-        issue_arm();
-        wait_for_both_armed();
-        tile0_base_resetn = 1'b0;
-        wait_timing_cycles(12);
-        fail_if(tile0_armed, "base reset while armed did not clear tile0");
-        tile0_base_resetn = 1'b1;
-        wait_timing_cycles(8);
-        emit_pps(4, 25);
-        wait_timing_cycles(12);
-        fail_if(!late_arm_error,
-                "lost tile arm state did not reject the next PPS");
-        fail_if(tile0_started || tile2_started,
-                "base-reset arm loss allowed a partial start");
-        issue_disarm();
-        clear_sticky_errors();
-
-        // Missing PPS holds reset and STARTED remains clear until disarm.
-        issue_arm();
-        wait_for_both_armed();
-        wait_timing_cycles(40);
-        fail_if(tile0_started || tile2_started,
-                "missing PPS unexpectedly started a tile");
-        fail_if(tile0_controlled_resetn || tile2_controlled_resetn,
-                "missing PPS unexpectedly released a stream reset");
-        issue_disarm();
-
-        // Hold one tile in base reset so the arm cannot be atomically accepted.
+        // A tile held in base reset cannot take the arm: no go and no start
+        // until it leaves reset and takes the pending arm; then both start
+        // together on a later edge
         tile2_base_resetn = 1'b0;
         wait_timing_cycles(5);
+        #(GO_GUARD_CYCLES * 10 + 50);
         issue_arm();
-        emit_pps(1, 28);
-        wait_timing_cycles(15);
-        fail_if(!late_arm_error,
-                "partial/late arm did not set late_arm_error");
-        fail_if(tile0_started || tile2_started,
-                "partial arm accepted a PPS event");
-        tile2_base_resetn = 1'b1;
-        wait_for_cmd_ready();
-        wait_timing_cycles(12);
-        emit_pps(2, 25);
-        wait_timing_cycles(15);
-        fail_if(tile0_started || tile2_started,
-                "rejected late arm accepted a later PPS without rearm");
-
-        // A new generation clears the blocked request and coordinates both.
-        clear_sticky_errors();
-        run_capture(6, 29);
-        fail_if(tile0_arm_generation != arm_generation,
-                "tile arm generation differs from issued generation");
-        issue_disarm();
-
-        // Runt pulse may be ignored; regardless, one arm can release only once.
-        issue_arm();
-        wait_for_both_armed();
-        i = release_count;
-        track_release = 1'b1;
-        emit_pps(2, 1);
+        wait_timing_cycles(60);
+        fail_if(dut.tile0_controller.go, "go sent with tile2 not armed");
+        emit_pps(1.9, 25);
         wait_timing_cycles(10);
-        if (!both_started)
-            emit_pps(5, 24);
+        fail_if(tile0_started || tile2_started, "partial arm started a tile");
+        tile2_base_resetn = 1'b1;
+        wait_for_go();
+        emit_pps(2.6, 25);
         wait_for_both_started();
-        emit_pps(1, 24);
-        wait_timing_cycles(12);
-        track_release = 1'b0;
-        fail_if(release_count != (i + 1),
-                "runt/double PPS caused more than one release per arm");
+        fail_if(late_arm_error, "late_arm_error is set");
         issue_disarm();
-        $display("PASS: two-tile generation/late-arm coordination");
+        $display("PASS: base reset and partial arm");
 
-        // Randomized phase/width and clock-ratio regression. Clock ratios are
-        // changed only while disarmed and both outputs are released.
-        for (i = 0; i < 32; i = i + 1) begin
-            tile0_half_period = 2 + $urandom_range(0, 5);
-            tile2_half_period = 3 + $urandom_range(0, 6);
-            random_phase = $urandom_range(0, 9);
-            random_width = 21 + $urandom_range(0, 59);
-            wait_timing_cycles(8);
-            run_capture(random_phase, random_width);
+        // Unlocked fast clock: no strobes; relock gives no false strobe and
+        // detection resumes after the qualifying low time
+        count_before = tile0_strobes;
+        tile0_fast_locked = 1'b0;
+        wait_timing_cycles(4);
+        emit_pps(2.0, 25);
+        wait_timing_cycles(4);
+        fail_if(tile0_strobes != count_before, "strobe while unlocked");
+        tile0_fast_locked = 1'b1;
+        wait_timing_cycles(10);
+        fail_if(tile0_strobes != count_before, "false strobe on relock");
+        emit_pps(3.0, 25);
+        wait_timing_cycles(4);
+        fail_if(tile0_strobes != count_before + 1, "no strobe after relock");
+        $display("PASS: fast clock lock");
+
+        // Randomized tile clock periods (unrelated tiles), PPS phase/width
+        for (i = 0; i < 24; i = i + 1) begin
+            tile0_fast_half = (16 + $urandom_range(0, 40)) / 32.0;
+            tile2_fast_half = (16 + $urandom_range(0, 48)) / 32.0;
+            tile0_phase_adjust = $urandom_range(0, 7);
+            tile2_phase_adjust = $urandom_range(0, 7);
+            #(GO_GUARD_CYCLES * 10 + 50);
+            run_capture($urandom_range(0, 97) / 10.0, 21 + $urandom_range(0, 40));
             issue_disarm();
         end
+        $display("PASS: randomized clocks and phases");
 
-        // Bypass after an arm must release both paths and can never assert one.
+        // Bypass after an arm releases both and asserts nothing
         issue_arm();
-        wait_for_both_armed();
+        wait_for_go();
         bypass = 1'b1;
         wait_timing_cycles(15);
         fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
                 "bypass failed to release an armed reset");
         fail_if(tile0_armed || tile2_armed,
                 "bypass failed to clear local armed states");
-        wait_timing_cycles(10);
-        fail_if(!tile0_controlled_resetn || !tile2_controlled_resetn,
-                "bypass introduced a reset assertion");
 
-        // Final sticky-error and state-coverage checks
-        fail_if(invalid_command_error,
-                "valid regression unexpectedly set invalid-command error");
-        fail_if(generation_mismatch_error,
-                "valid regression unexpectedly set generation mismatch");
-        fail_if(!seen_bypass_tile0 || !seen_bypass_tile2,
-                "coverage missed bypass on one or both tiles");
-        fail_if(!seen_armed_tile0 || !seen_armed_tile2,
-                "coverage missed armed state on one or both tiles");
-        fail_if(!seen_started_tile0 || !seen_started_tile2,
-                "coverage missed started state on one or both tiles");
-        fail_if(!seen_disarmed_tile0 || !seen_disarmed_tile2,
-                "coverage missed disarm transition on one or both tiles");
-        fail_if(!seen_late_arm_error,
-                "coverage missed late-arm error transition");
+        fail_if(invalid_command_error, "invalid-command error set");
+        fail_if(generation_mismatch_error, "generation mismatch set");
+        fail_if(late_arm_error, "late_arm_error set");
 
-        // Report tile-0 PPS-to-release latency range and histogram
-        $display("LATENCY_TILE0_CYCLES samples=%0d min=%0d max=%0d",
-                 latency_samples, latency_min, latency_max);
-        for (i = 0; i < 64; i = i + 1) begin
-            if (latency_histogram[i] != 0)
-                $display("LATENCY_HISTOGRAM cycles=%0d count=%0d",
-                         i, latency_histogram[i]);
-        end
-
-        // Print the pass marker only when no errors were logged
         if (error_count == 0) begin
-            $display("PASS: randomized robustness regression");
             $display("PPS_SYNC_CTRL_CORE_PASS");
             $finish;
         end else begin
@@ -651,9 +651,9 @@ module pps_sync_ctrl_tb;
         end
     end
 
-    // Global simulation timeout (1 ms)
+    // Global simulation timeout
     initial begin
-        #1000000;
+        #5000000;
         $fatal(1, "PPS sync controller core simulation timeout");
     end
 

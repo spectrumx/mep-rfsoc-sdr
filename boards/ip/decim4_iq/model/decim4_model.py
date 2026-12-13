@@ -394,8 +394,8 @@ def verify(plot_dir=None):
     gd_in = (len(H2) - 1) // 2 + 2 * ((len(H1) - 1) // 2)
     print(f"  fabric filter: {gd_in} input samples = {gd_in / 256e6 * 1e9:.2f} ns "
           f"= {gd_in / 4:.2f} output samples; HDL pipeline {PIPE} clocks")
-    print(f"  filtered synced-start latency: 11 + {FLUSH_BEATS} + {PIPE} = "
-          f"{11 + FLUSH_BEATS + PIPE} tile clocks (11 from KB-1)")
+    print(f"  filtered synced-start latency: 9 + {FLUSH_BEATS} + {PIPE} = "
+          f"{9 + FLUSH_BEATS + PIPE} tile clocks (9: the direct-mode synced latency)")
     c.check(gd_in == 69, "fabric group delay 69 input samples")
     return c.fails
 

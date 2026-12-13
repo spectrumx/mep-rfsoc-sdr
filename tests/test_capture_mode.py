@@ -218,7 +218,7 @@ class CaptureModeTests(unittest.TestCase):
     def test_start_labels_count_from_the_pps_edge(self):
         data, _ = make_data()
         data.f_s = 64_000_000
-        for mode, start, clocks in (("direct", "synced", 11), ("filtered", "synced", 37),
+        for mode, start, clocks in (("direct", "synced", 9), ("filtered", "synced", 35),
                                     ("direct", "legacy", 22), ("filtered", "legacy", 22)):
             data.capture_mode = mode
             cc._write_next_pps_sample_offset(data, start)

@@ -4,15 +4,18 @@
 // AXI4-Lite register interface for the PPS sync controller
 //
 // Wraps pps_sync_ctrl with the register map in ../README.md. Clock
-// domains: s00_axi_aclk (registers), timing_clk (core control and PPS),
-// tile0_clk and tile2_clk (controlled RFDC stream resets).
+// domains: s00_axi_aclk (registers), timing_clk (core control, go timing
+// and the fast-clock MMCM resets), tile0_clk and tile2_clk (controlled RFDC
+// stream resets and PPS strobes), tile0_fast_clk and tile2_fast_clk (PPS
+// sampling at 8x the tile clocks).
 //
 // AW and W are captured independently. COMMAND and ERROR_STATUS writes
 // cross to timing_clk through an acknowledged xpm_cdc_handshake, and
 // their B response is held until the timing domain has taken them.
 // CONTROL.BYPASS crosses as a level. Status is published from timing_clk
 // as one snapshot (on change and on a periodic refresh); reads return
-// the latest snapshot.
+// the latest snapshot. Each tile's PPS edge count and phase cross from its
+// tile clock as one bundle whenever they change.
 //
 // Reset/boot: BYPASS resets to 1, so the controlled resets follow their
 // base resets until software clears BYPASS and arms a generation.
@@ -33,7 +36,13 @@ module pps_sync_ctrl_axi #(
     // Core parameters (status snapshot packing assumes widths 8 and 32)
     parameter integer GENERATION_WIDTH = 8,
     parameter integer PPS_SEQUENCE_WIDTH = 32,
-    parameter integer CDC_SYNC_STAGES = 3
+    parameter integer CDC_SYNC_STAGES = 3,
+    // Go window (timing_clk cycles) and PPS qualification (fast cycles);
+    // see pps_sync_ctrl
+    parameter integer GO_GUARD_CYCLES = 97000,
+    parameter integer GO_LATE_CYCLES = 87000000,
+    parameter integer PPS_ABSENT_CYCLES = 145000000,
+    parameter integer QUAL_CYCLES = 8192
 ) (
     // Ports of AXI4-Lite slave interface S00_AXI
     input  wire                                  s00_axi_aclk,
@@ -62,17 +71,27 @@ module pps_sync_ctrl_axi #(
     input  wire                                  timing_clk,
     input  wire                                  timing_resetn,
     input  wire                                  pps_async,
-    // Tile 0 clock domain
+    output wire                                  pps_led,   // PPS level
+    // Tile 0 clock domain, its PPS strobe and its fast PPS sampling clock
+    // (8x tile0_clk from an MMCM; fast_reset drives that MMCM's reset)
     input  wire                                  tile0_clk,
     input  wire                                  tile0_base_resetn,
     output wire                                  tile0_controlled_resetn,
+    output wire                                  tile0_pps,
+    input  wire                                  tile0_fast_clk,
+    input  wire                                  tile0_fast_locked,
+    output wire                                  tile0_fast_reset,
     // Observation-only output: tile-0 sticky STARTED state, driven
     // directly from the core's tile0 clock domain (no extra CDC required).
     output wire                                  tile0_started,
-    // Tile 2 clock domain
+    // Tile 2 clock domain, PPS strobe and fast PPS sampling clock
     input  wire                                  tile2_clk,
     input  wire                                  tile2_base_resetn,
-    output wire                                  tile2_controlled_resetn
+    output wire                                  tile2_controlled_resetn,
+    output wire                                  tile2_pps,
+    input  wire                                  tile2_fast_clk,
+    input  wire                                  tile2_fast_locked,
+    output wire                                  tile2_fast_reset
 );
 
     // Register offsets (see README.md register map)
@@ -85,9 +104,14 @@ module pps_sync_ctrl_axi #(
     localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_ARM_GENERATION   = 7'h18;
     localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_PPS_SEQUENCE     = 7'h1c;
     localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_ERROR_STATUS     = 7'h20;
+    localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_PHASE_ADJUST     = 7'h24;
+    localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_TILE0_PPS        = 7'h28;
+    localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_TILE0_EDGE_COUNT = 7'h2c;
+    localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_TILE2_PPS        = 7'h30;
+    localparam [C_S00_AXI_ADDR_WIDTH-1:0] REG_TILE2_EDGE_COUNT = 7'h34;
 
     // ID value, bundle widths, and handshake transfer states
-    localparam [31:0] ID_VERSION = 32'h5053_0002;
+    localparam [31:0] ID_VERSION = 32'h5053_0003;
     localparam integer AXI_COMMAND_WIDTH = 6;
     localparam integer STATUS_WIDTH = 51;
     localparam [1:0] TRANSFER_IDLE = 2'd0;
@@ -121,6 +145,8 @@ module pps_sync_ctrl_axi #(
     reg rvalid_reg;
     reg [31:0] rdata_reg;
     reg bypass_axi;
+    reg [2:0] tile0_phase_adjust_axi;
+    reg [2:0] tile2_phase_adjust_axi;
     reg [GENERATION_WIDTH-1:0] expected_arm_generation_axi;
     wire [STATUS_WIDTH-1:0] status_payload_axi;
     wire status_payload_valid_axi;
@@ -227,6 +253,17 @@ module pps_sync_ctrl_axi #(
             end else if (bvalid_reg && s00_axi_bready) begin
                 bvalid_reg <= 1'b0;
             end
+        end
+    end
+
+    // PHASE_ADJUST: per-tile fast-cycle delay before the tile strobe
+    always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
+        if (!s00_axi_aresetn) begin
+            tile0_phase_adjust_axi <= 3'd0;
+            tile2_phase_adjust_axi <= 3'd0;
+        end else if (write_commit && (pending_aw_addr == REG_PHASE_ADJUST)) begin
+            tile0_phase_adjust_axi <= effective_write_data[2:0];
+            tile2_phase_adjust_axi <= effective_write_data[10:8];
         end
     end
 
@@ -394,6 +431,12 @@ module pps_sync_ctrl_axi #(
     wire [PPS_SEQUENCE_WIDTH-1:0] tile0_accepted_pps_sequence;
     wire tile2_armed;
     wire tile2_started;
+    wire [31:0] tile0_edge_count;
+    wire [2:0] tile0_edge_phase;
+    wire tile0_edge_valid;
+    wire [31:0] tile2_edge_count;
+    wire [2:0] tile2_edge_phase;
+    wire tile2_edge_valid;
     wire tile2_armed_timing;
     wire tile2_started_timing;
     wire [GENERATION_WIDTH-1:0] tile2_arm_generation;
@@ -412,11 +455,22 @@ module pps_sync_ctrl_axi #(
     pps_sync_ctrl #(
         .GENERATION_WIDTH(GENERATION_WIDTH),
         .PPS_SEQUENCE_WIDTH(PPS_SEQUENCE_WIDTH),
-        .CDC_SYNC_STAGES(CDC_SYNC_STAGES)
+        .CDC_SYNC_STAGES(CDC_SYNC_STAGES),
+        .GO_GUARD_CYCLES(GO_GUARD_CYCLES),
+        .GO_LATE_CYCLES(GO_LATE_CYCLES),
+        .PPS_ABSENT_CYCLES(PPS_ABSENT_CYCLES),
+        .QUAL_CYCLES(QUAL_CYCLES)
     ) core (
         .timing_clk(timing_clk),
         .timing_resetn(timing_resetn),
         .pps_async(pps_async),
+        .pps_level(pps_led),
+        .tile0_fast_clk(tile0_fast_clk),
+        .tile0_fast_locked(tile0_fast_locked),
+        .tile0_phase_adjust(tile0_phase_adjust_axi),
+        .tile2_fast_clk(tile2_fast_clk),
+        .tile2_fast_locked(tile2_fast_locked),
+        .tile2_phase_adjust(tile2_phase_adjust_axi),
         .bypass(!controlled_enable_timing),
         .arm_cmd(core_arm_cmd),
         .disarm_cmd(core_disarm_cmd),
@@ -431,6 +485,10 @@ module pps_sync_ctrl_axi #(
         .tile0_started_timing(tile0_started_timing),
         .tile0_arm_generation(tile0_arm_generation),
         .tile0_accepted_pps_sequence(tile0_accepted_pps_sequence),
+        .tile0_pps_strobe(tile0_pps),
+        .tile0_edge_count(tile0_edge_count),
+        .tile0_edge_phase(tile0_edge_phase),
+        .tile0_edge_valid(tile0_edge_valid),
         .tile2_clk(tile2_clk),
         .tile2_base_resetn(tile2_base_resetn),
         .tile2_controlled_resetn(tile2_controlled_resetn),
@@ -440,6 +498,10 @@ module pps_sync_ctrl_axi #(
         .tile2_started_timing(tile2_started_timing),
         .tile2_arm_generation(tile2_arm_generation),
         .tile2_accepted_pps_sequence(tile2_accepted_pps_sequence),
+        .tile2_pps_strobe(tile2_pps),
+        .tile2_edge_count(tile2_edge_count),
+        .tile2_edge_phase(tile2_edge_phase),
+        .tile2_edge_valid(tile2_edge_valid),
         .arm_generation(arm_generation),
         .pps_sequence(pps_sequence),
         .accepted_pps_sequence(accepted_pps_sequence),
@@ -588,6 +650,82 @@ module pps_sync_ctrl_axi #(
     wire status_controlled_active = status_snapshot_axi[50];
     wire status_error_summary = |status_errors;
 
+    // ---------------------------------------------------------------------
+    // Per-tile PPS edge status to AXI, and fast-clock lock and MMCM reset
+    // ---------------------------------------------------------------------
+    // Bundle {valid, phase[2:0], count[31:0]} sent from the tile clock when
+    // it changes (once per PPS edge)
+    wire [35:0] tile0_edge_axi;
+    wire [35:0] tile2_edge_axi;
+    pps_sync_ctrl_status_cdc tile0_edge_status (
+        .src_clk(tile0_clk),
+        .src_resetn(tile0_base_resetn),
+        .src_data({tile0_edge_valid, tile0_edge_phase, tile0_edge_count}),
+        .dest_clk(s00_axi_aclk),
+        .dest_resetn(s00_axi_aresetn),
+        .dest_data(tile0_edge_axi)
+    );
+    pps_sync_ctrl_status_cdc tile2_edge_status (
+        .src_clk(tile2_clk),
+        .src_resetn(tile2_base_resetn),
+        .src_data({tile2_edge_valid, tile2_edge_phase, tile2_edge_count}),
+        .dest_clk(s00_axi_aclk),
+        .dest_resetn(s00_axi_aresetn),
+        .dest_data(tile2_edge_axi)
+    );
+
+    // MMCM lock into AXI (status) and timing_clk (reset control)
+    wire tile0_fast_locked_axi;
+    wire tile2_fast_locked_axi;
+    wire tile0_fast_locked_timing;
+    wire tile2_fast_locked_timing;
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(0)) tile0_locked_axi_cdc (
+        .src_clk(1'b0), .src_in(tile0_fast_locked), .dest_clk(s00_axi_aclk),
+        .dest_out(tile0_fast_locked_axi));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(0)) tile2_locked_axi_cdc (
+        .src_clk(1'b0), .src_in(tile2_fast_locked), .dest_clk(s00_axi_aclk),
+        .dest_out(tile2_fast_locked_axi));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(0)) tile0_locked_timing_cdc (
+        .src_clk(1'b0), .src_in(tile0_fast_locked), .dest_clk(timing_clk),
+        .dest_out(tile0_fast_locked_timing));
+    xpm_cdc_single #(.DEST_SYNC_FF(CDC_SYNC_STAGES), .INIT_SYNC_FF(1),
+        .SIM_ASSERT_CHK(0), .SRC_INPUT_REG(0)) tile2_locked_timing_cdc (
+        .src_clk(1'b0), .src_in(tile2_fast_locked), .dest_clk(timing_clk),
+        .dest_out(tile2_fast_locked_timing));
+
+    // The tile clocks stop and restart when the RFDC tile PLLs relock (each
+    // RX retune), which can leave an MMCM unlocked; reset it until it locks
+    pps_sync_ctrl_mmcm_reset tile0_mmcm_reset (
+        .clk(timing_clk),
+        .resetn(timing_resetn),
+        .locked(tile0_fast_locked_timing),
+        .mmcm_reset(tile0_fast_reset)
+    );
+    pps_sync_ctrl_mmcm_reset tile2_mmcm_reset (
+        .clk(timing_clk),
+        .resetn(timing_resetn),
+        .locked(tile2_fast_locked_timing),
+        .mmcm_reset(tile2_fast_reset)
+    );
+
+    // Tile PPS register: [2:0] edge phase, [3] near the 7-to-0 wrap (phase 0
+    // or 7), [4] at least one edge seen, [5] fast clock locked
+    wire [2:0] tile0_phase_axi = tile0_edge_axi[34:32];
+    wire [2:0] tile2_phase_axi = tile2_edge_axi[34:32];
+    wire [31:0] tile0_pps_reg = {
+        26'h0, tile0_fast_locked_axi, tile0_edge_axi[35],
+        ((tile0_phase_axi == 3'd0) || (tile0_phase_axi == 3'd7)),
+        tile0_phase_axi
+    };
+    wire [31:0] tile2_pps_reg = {
+        26'h0, tile2_fast_locked_axi, tile2_edge_axi[35],
+        ((tile2_phase_axi == 3'd0) || (tile2_phase_axi == 3'd7)),
+        tile2_phase_axi
+    };
+
     // Capture read data on AR acceptance and hold it with RVALID until RREADY.
     always @(posedge s00_axi_aclk or negedge s00_axi_aresetn) begin
         if (!s00_axi_aresetn) begin
@@ -635,6 +773,17 @@ module pps_sync_ctrl_axi #(
                     REG_ERROR_STATUS:
                         rdata_reg <= {29'h0, status_errors[2],
                                       status_errors[1], status_errors[0]};
+                    REG_PHASE_ADJUST:
+                        rdata_reg <= {21'h0, tile2_phase_adjust_axi,
+                                      5'h00, tile0_phase_adjust_axi};
+                    REG_TILE0_PPS:
+                        rdata_reg <= tile0_pps_reg;
+                    REG_TILE0_EDGE_COUNT:
+                        rdata_reg <= tile0_edge_axi[31:0];
+                    REG_TILE2_PPS:
+                        rdata_reg <= tile2_pps_reg;
+                    REG_TILE2_EDGE_COUNT:
+                        rdata_reg <= tile2_edge_axi[31:0];
                     default:
                         rdata_reg <= 32'h0000_0000;
                 endcase

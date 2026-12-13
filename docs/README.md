@@ -86,7 +86,7 @@ flowchart LR
 | If you want to | Read |
 |---|---|
 | Set up the board and receive data | The [project README](../README.md): equipment, installation, receiving data |
-| Control the board from another program | The [control service ICD](interface/start_capture_icd.md), or [direct control](interface/direct-control.md) without MQTT |
+| Control the board from another program | The [control service ICD](interface/mqtt_control_interface.md), or [direct control](interface/direct_control_interface.md) without MQTT |
 | Learn what the board can measure and transmit | [Receive performance](testing/rx_performance.md) (it starts with an introduction to the board and ends with a glossary), then [transmit performance](testing/tx_performance.md) |
 | Understand part of the FPGA design | The [design documents](#design) and the [IP core](#ip-cores) READMEs |
 | Change and rebuild the FPGA design | The [Vivado build guide](../README.md#vivado-build-guide), [IP checks](../boards/ip/README.md#ip-checks) and the [design rule exceptions](../boards/RFSoC4x2/mep-sdr/design_rule_exceptions.md) |
@@ -99,8 +99,9 @@ How to control the board, and what it reports and sends.
 
 | Document | Summary |
 |---|---|
-| [Control service ICD](interface/start_capture_icd.md) | The MQTT interface of the board's control service: topics, commands, status telemetry, capture modes, sample labels, and the 10G interface's addresses. |
-| [Direct control](interface/direct-control.md) | Controlling the board without MQTT: the interactive TUI, the JSON-lines agent mode and batch test plans. |
+| [Control service ICD](interface/mqtt_control_interface.md) | The MQTT interface of the board's control service: topics, commands, status telemetry, capture modes, sample labels, and the 10G interface's addresses. |
+| [Direct control](interface/direct_control_interface.md) | Controlling the board without MQTT: the interactive TUI, the JSON-lines agent mode and batch test plans. |
+| [MEP ansible deployment](interface/mep_ansible_deployment.md) | What the MEP ansible playbooks must provide to install and run this package: the wheel and its bitstream, the service link, board access, and the capture host's network ports. |
 
 ## Design
 
@@ -140,6 +141,7 @@ it reaches the hardware.
 | [Receive performance](testing/rx_performance.md) | Measured performance from 100 MHz to 7 GHz in both capture modes, from a dense overnight run: gain, noise figure, mirror and spurs, ADC fold images, tuning limits, leakage maps, interleaving spurs, and loopback through the board's own DAC. Includes an introduction to the board and a glossary of terms. |
 | [Transmit performance](testing/tx_performance.md) | Measured DAC output after the move from 1024 to 4096 MSPS, against the image before: output level and bands, DAC images, interpolation images, harmonics, idle output, close-in spectrum, and loopback through the receiver to 7 GHz. |
 | [Filter stage test results](testing/decim4_filter_tests.md) | Verification of the decimation filter (model, simulation, formal proofs) and its hardware tests, with the board's DAC in loopback and with an independent signal generator. |
+| [PPS timing performance](testing/pps_performance.md) | Where the PPS edge falls in the labelled stream in both capture modes, start-to-start repeatability, alignment between the ADC tiles, PPS counting, and the effect of the 10 MHz reference. |
 | [IP checks](../boards/ip/README.md#ip-checks) | Running the IP cores' simulations, formal proofs and package checks, alone or all together, and reading their results. |
 | [Design rule exceptions](../boards/RFSoC4x2/mep-sdr/design_rule_exceptions.md) | The rows a full build's methodology, DRC, CDC and MTBF reports are expected to contain: the accepted ones with their reasons, and the counts of the open ones, which are known bugs. A new rule or a higher count stands out. |
 

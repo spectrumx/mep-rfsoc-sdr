@@ -40,7 +40,7 @@ module adc_to_udp_stream_tb;
     reg m00_axis_aresetn;
 
     // PPS (DUT has no separate adc_clk; timing uses s01_axis_aclk)
-    reg pps_comp;
+    reg pps_tile;
 
     // Signals for AXI4-Lite (S00_AXI) — testbench is master, DUT is slave
     reg [C_S00_AXI_ADDR_WIDTH-1 : 0] s00_axi_awaddr;
@@ -128,7 +128,7 @@ module adc_to_udp_stream_tb;
         .dst_ip(32'hC0A8_0401),
         .dst_mac(48'h0C42_A1B2_C3D4),
         .dst_valid(1'b1),
-        .pps_comp(pps_comp)
+        .pps_tile(pps_tile)
     );
 
     // Clock generation for AXI4-Lite (S00_AXI) (156.25MHz)
@@ -151,8 +151,8 @@ module adc_to_udp_stream_tb;
 
     // PPS generation (Run fast for simulation)
     initial begin
-        pps_comp = 0;
-        forever #100us pps_comp = ~pps_comp;
+        pps_tile = 0;
+        forever #100us pps_tile = ~pps_tile;
     end
 
     // Reset generation

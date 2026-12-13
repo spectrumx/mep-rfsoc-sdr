@@ -5,11 +5,14 @@
 //
 // Runs entirely in tile_clk with tile_base_resetn as its asynchronous
 // reset. An arm command latches the arm generation and holds
-// controlled_resetn low; an accepted-PPS event carrying the same
-// generation sets the sticky started flag, which releases it. Disarm or
-// controlled_enable low (bypass) returns the reset to its base reset.
-// An event received before start, while not armed for that generation,
-// raises generation_mismatch_error.
+// controlled_resetn low. A go event carrying the same generation, sent by
+// the timing domain well away from any PPS edge, enables the start; the next
+// pps_strobe (this tile's own PPS edge detector, pps_sync_ctrl_edge) sets the
+// sticky started flag, which releases the reset on the following tile clock
+// edge. Both tiles receive the go event in the same second, so both start on
+// the same PPS edge. Disarm or controlled_enable low (bypass) returns the
+// reset to its base reset. An event received before start, while not armed
+// for that generation, raises generation_mismatch_error.
 //
 // Command and event requests use the XPM handshakes' external destination
 // acknowledge: each request is acknowledged once it has been consumed.
@@ -32,13 +35,14 @@ module pps_sync_ctrl_tile #(
     input  wire                              tile_base_resetn,
     input  wire                              controlled_enable,
     input  wire                              clear_errors,
+    input  wire                              pps_strobe,
 
     // Command handshake: payload {opcode[1:0], generation}
     input  wire                              command_req,
     input  wire [GENERATION_WIDTH+1:0]       command_payload,
     output reg                               command_ack,
 
-    // Accepted PPS event handshake: payload {generation, PPS sequence}
+    // Go event handshake: payload {generation, PPS sequence of the start}
     input  wire                              event_req,
     input  wire [GENERATION_WIDTH+PPS_SEQUENCE_WIDTH-1:0]
                                                 event_payload,
@@ -74,12 +78,16 @@ module pps_sync_ctrl_tile #(
     assign controlled_resetn = tile_base_resetn &&
                                (!controlled_enable || !armed || started);
 
+    // Start enabled by the go event; the next pps_strobe starts the tile
+    reg go;
+
     // Tile arm/start state and handshake acknowledges
     always @(posedge tile_clk or negedge tile_base_resetn) begin
         if (!tile_base_resetn) begin
             command_ack <= 1'b0;
             event_ack <= 1'b0;
             armed <= 1'b0;
+            go <= 1'b0;
             started <= 1'b0;
             arm_generation <= {GENERATION_WIDTH{1'b0}};
             accepted_pps_sequence <= {PPS_SEQUENCE_WIDTH{1'b0}};
@@ -98,6 +106,7 @@ module pps_sync_ctrl_tile #(
             // Bypass: clear arm/start state and errors
             if (!controlled_enable) begin
                 armed <= 1'b0;
+                go <= 1'b0;
                 started <= 1'b0;
                 generation_mismatch_error <= 1'b0;
 
@@ -114,6 +123,7 @@ module pps_sync_ctrl_tile #(
                     case (command_opcode)
                         COMMAND_ARM: begin
                             armed <= 1'b1;
+                            go <= 1'b0;
                             started <= 1'b0;
                             arm_generation <= command_generation;
                             accepted_pps_sequence <=
@@ -122,6 +132,7 @@ module pps_sync_ctrl_tile #(
                         end
                         COMMAND_DISARM: begin
                             armed <= 1'b0;
+                            go <= 1'b0;
                             started <= 1'b0;
                             generation_mismatch_error <= 1'b0;
                         end
@@ -132,16 +143,22 @@ module pps_sync_ctrl_tile #(
                     endcase
                 end
 
-                // Accepted PPS event: start only if armed for this generation
+                // Go event: enable the start only if armed for this generation
                 if (event_req && !event_ack) begin
                     event_ack <= 1'b1;
                     if (armed && !started &&
                         (event_arm_generation == arm_generation)) begin
-                        started <= 1'b1;
+                        go <= 1'b1;
                         accepted_pps_sequence <= event_pps_sequence;
                     end else if (!started) begin
                         generation_mismatch_error <= 1'b1;
                     end
+                end
+
+                // Start on this tile's next PPS edge after the go event
+                if (armed && go && !started && pps_strobe) begin
+                    started <= 1'b1;
+                    go <= 1'b0;
                 end
             end
         end

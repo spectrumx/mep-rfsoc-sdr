@@ -7,7 +7,7 @@ puts "=== Ports ==="
 set ports [get_bd_ports]
 foreach port $ports {
     set pname [get_property NAME $port]
-    if {[string match "*pps_comp*" $pname]} {
+    if {[string match "*pps_in*" $pname]} {
         puts "Port: $pname"
         # Get pins belonging to this port
         set port_dir [get_property DIR $port]
@@ -21,7 +21,7 @@ puts "\n=== Relevant nets ==="
 set all_nets [get_bd_nets]
 foreach n $all_nets {
     set nn [get_property NAME $n]
-    if {[string match "*pps_comp*" $nn] || [string match "*tile0_controlled*" $nn] || [string match "*tile2_controlled*" $nn]} {
+    if {[string match "*pps_in*" $nn] || [string match "*tile0_controlled*" $nn] || [string match "*tile2_controlled*" $nn]} {
         puts "Net: $nn"
         set n_pins [get_bd_pins -of_objects $n]
         puts "  Pins:"

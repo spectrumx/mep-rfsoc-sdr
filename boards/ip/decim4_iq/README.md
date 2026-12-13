@@ -77,7 +77,7 @@ Checks the filter design on paper, with no HDL involved:
 4. *Flush length:* the composite window is 139 input samples, which needs
    17 flush beats with output lanes 2/6 (lanes 0/4 would need 18).
 5. *Group delay:* 69 input samples through the fabric filter; prints the
-   synced-start latency (11 + 17 + 9 clocks).
+   synced-start latency (9 + 17 + 9 clocks).
 
 ### `hdl/sim_decim4_iq.bash`
 

@@ -35,7 +35,7 @@ both tuned to 300 MHz, with the test tone 5 MHz above the centre.
 | Synced start latency | direct mode 11 clocks on all inputs in 50 of 50 starts; filtered mode 37 nominal, with variations described below |
 | Legacy start latency | 21 or 22 clocks in both modes (the known jitter of that gate) |
 | Transition band | follows the model from 0 to -76 dB (at 38 MHz) within 1.6 dB |
-| Cross-tile alignment | 3 of 48 starts skewed by one clock in each mode, the rate already known (KB-1); no change from the earlier image |
+| Cross-tile alignment | 3 of 48 starts skewed by one clock in each mode, the rate this image's PPS release gave; no change from the earlier image |
 | 30-minute soak, 4 streams, filtered | no sample slips in 19-31 million packets per input; no saturation |
 | Noise and spurs on the open inputs | filtered mode 4 dB lower noise density; no new spurs |
 | Alias rejection, DAC at 983.04 MSPS | filtered mode at or below -91.7 dBc at every point; where above the floor, within 3 dB of the model |
@@ -156,7 +156,7 @@ phase change from that lock's usual value. A jump of +-56.25 degrees at
 
 ![Cross-tile phase per start](../img/decim4_h7_crosstile.png)
 
-Both modes skewed in 3 of 48 starts, the rate already known as KB-1. On
+Both modes skewed in 3 of 48 starts, the rate this image's PPS release gave. On
 this image each skew also shows in the packet headers, because the shifted
 tile's start latency differs by one clock, so a receiver can detect it with
 the label check in the design document. Separately, filtered starts
@@ -258,9 +258,10 @@ mode.
 
 ## Known issues
 
-Two issues from the bug list concern starts in either mode. KB-1: a synced
-start can skew the two ADC tiles by one clock; on this image the skew shows
-in the headers. KB-4: the first packet of a PPS-aligned start begins with 2
+Two issues concerned starts in either mode on this image. A synced start
+could skew the two ADC tiles by one clock (the skew showed in the headers);
+the per-tile PPS edge detection in `pps_sync_ctrl` has since removed it.
+KB-4: the first packet of a PPS-aligned start begins with 2
 zero samples, followed in direct mode by 14 stale samples. A third, the
 one-RFDC-sample tile shift in filtered mode, has been seen once and is not
 yet quantified. Details are in [known bugs](../known_bugs.md).

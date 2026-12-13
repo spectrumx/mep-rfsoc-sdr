@@ -8,8 +8,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 Environment="BOARD=RFSoC4x2"
+# XRT is in /usr on PYNQ 3 and in /opt/xilinx/xrt on PYNQ 4; the image's
+# xrt_setup.sh, when present, sets the right location.
 Environment="XILINX_XRT=/usr"
-ExecStart=/usr/local/share/pynq-venv/bin/start_capture_rx -r
+ExecStart=/bin/bash -c 'if [ -f /etc/profile.d/xrt_setup.sh ]; then . /etc/profile.d/xrt_setup.sh; fi; exec /usr/local/share/pynq-venv/bin/start_capture_rx -r'
 Restart=always
 RestartSec=10
 

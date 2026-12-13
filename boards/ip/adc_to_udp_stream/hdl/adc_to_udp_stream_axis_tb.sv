@@ -148,7 +148,7 @@ module adc_to_udp_stream_axis_tb;
         .dst_ip(dst_ip_p),
         .dst_mac(dst_mac_p),
         .dst_valid(dst_valid_p),
-        .pps_comp(1'b1)
+        .pps_tile(1'b1)
     );
 
     // Clock generation: S00 156.25 MHz
