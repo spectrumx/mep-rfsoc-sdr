@@ -1,0 +1,34 @@
+# interp4_iq formal checks, run by ../formal_interp4.bash.
+# f1: rounding and saturation (interp4_round_sat, all three configurations);
+# f2: valid latency and the sticky saturation flag (interp4_ctrl). Each has
+# a self-test that must fail and a cover task.
+[tasks]
+f1 prv t1
+f1_selftest prv t1 st1
+f1c cov t1
+f2 prv t2
+f2_selftest prv t2 st2
+f2c cov t2
+
+[options]
+prv: mode prove
+cov: mode cover
+t1: depth 2
+t2: depth 24
+
+[engines]
+smtbmc yices
+
+[script]
+st1: read -define FORMAL_SELFTEST_F1
+st2: read -define FORMAL_SELFTEST_F2
+t1: read -formal interp4_round_sat.v check_interp4_round_sat.v
+t2: read -formal interp4_ctrl.v check_interp4_ctrl.v
+t1: prep -top check_interp4_round_sat
+t2: prep -top check_interp4_ctrl
+
+[files]
+../interp4_round_sat.v
+../interp4_ctrl.v
+check_interp4_round_sat.v
+check_interp4_ctrl.v

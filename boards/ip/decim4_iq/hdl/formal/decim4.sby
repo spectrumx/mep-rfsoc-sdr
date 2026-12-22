@@ -1,0 +1,43 @@
+# decim4_iq formal checks, run by ../formal_decim4.bash.
+# f1: flush and fixed latency (decim4_ctrl); f2: rounding and saturation
+# (decim4_round_sat); f3: bypass equivalence (decim4_out_mux). Each has a
+# self-test that must fail and a cover task.
+[tasks]
+f1 prv t1
+f1_selftest prv t1 st1
+f1c cov t1
+f2 prv t2
+f2_selftest prv t2 st2
+f2c cov t2
+f3 prv t3
+f3_selftest prv t3 st3
+f3c cov t3
+
+[options]
+prv: mode prove
+cov: mode cover
+t1: depth 40
+t2: depth 2
+t3: depth 2
+
+[engines]
+smtbmc yices
+
+[script]
+st1: read -define FORMAL_SELFTEST_F1
+st2: read -define FORMAL_SELFTEST_F2
+st3: read -define FORMAL_SELFTEST_F3
+t1: read -formal decim4_ctrl.v check_decim4_ctrl.v
+t2: read -formal decim4_round_sat.v check_decim4_round_sat.v
+t3: read -formal decim4_out_mux.v check_decim4_out_mux.v
+t1: prep -top check_decim4_ctrl
+t2: prep -top check_decim4_round_sat
+t3: prep -top check_decim4_out_mux
+
+[files]
+../decim4_ctrl.v
+../decim4_round_sat.v
+../decim4_out_mux.v
+check_decim4_ctrl.v
+check_decim4_round_sat.v
+check_decim4_out_mux.v

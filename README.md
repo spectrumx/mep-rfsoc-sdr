@@ -3,6 +3,16 @@ This repository contains a PYNQ overlay which provides SDR functionality for the
 
 The SDR overlay provides flexible software-controlled transmit and receive capability for the RFSoC 4x2 board. Data is transferred to and from the board to a PC over a 10Gbps SFP+ connection, using the QSFP28 connector and a Quad to Single SFP adapter.
 
+The full documentation, including the control interface, the design of the signal-processing blocks, and the receive and transmit test reports, is indexed in [docs/README.md](docs/README.md).
+
+## Contents
+
+- [Required Equipment](#required-equipment)
+- [RFSoC 4x2 Installation Guide](#rfsoc-4x2-installation-guide)
+- [Receiving Data](#receiving-data)
+- [Vivado build guide](#vivado-build-guide)
+- [Documentation](docs/README.md)
+
 ## Required Equipment
 
 - RFSoC 4x2 Development Board
@@ -60,24 +70,69 @@ Command line options:
 | `--tx-center-freq` | unset | RFDC DAC mixer/NCO center frequency in MHz for selected TX channel(s). |
 | `--tx-offset-freq` | unset | Function-generator baseband offset frequency in MHz. If TX is otherwise requested, defaults to `0`. Must be less than `32 MHz` in magnitude. |
 | `--tx-amplitude` | `8191` | TX waveform peak amplitude in signed 14-bit DAC bins, `0..8191`. |
+| `--pps-sync` | disabled | Start with the PPS sync controller (both RFDC tiles released on the next PPS) instead of the legacy next-PPS gate; external clock only. |
+| `--src-ip` | bitstream default (`192.168.4.99`) | IPv4 address of the 10G interface (stream source, ARP and ping). |
+| `--dst-ip` | bitstream default (`192.168.4.1`) | IPv4 address the UDP streams are sent to; must be on the interface's subnet. Its MAC is found by ARP. |
+| `--arp-timeout` | `3` | Seconds a capture start waits for the destination to answer ARP. At startup, an unanswered destination leaves capture held in reset (the service stays up). |
 | `-l`, `--log-level` | `INFO` | Python logging level. |
+
+The streams go to the destination host's own MAC, which the FPGA finds by
+ARP; nothing is sent until the destination answers, and nothing is ever sent
+to the broadcast address. The capture host must own the destination IP on
+its 10G interface. Both IPs can also be changed over MQTT (`set src_ip`,
+`set dst_ip`); see [the ICD](docs/interface/mqtt_control_interface.md).
+
+For direct control on the Zynq without MQTT, including the interactive TUI,
+IPython handoff, NDJSON agent protocol, and JSON batch plans, see
+[Direct RFSoC Control](docs/interface/direct_control_interface.md).
 
 ## Vivado build guide
 
 The build scripts expect Vivado 2024.1 and a license for the XXV_Ethernet core. Source the Vivado environment script, the path will depend on the installation:
 
 ```bash
-source /opt/Xilinx/Vivado/2024.1/settings64.sh
+source /tools/Xilinx/Vivado/2024.1/settings64.sh
 ```
 
 Initialize and build the Vivado project:
 
 ```bash
 cd boards/RFSoC4x2/mep-sdr
-init_design.bash --build
+make build
 ```
-To only initialize the project, run init_design.bash without the build flag. This will create the Vivado project and instantiate the block design. The block design can then be manually opened in Vivado.
+
+`make build` removes any existing project and build results (`make clean`),
+then runs `./init_design.bash --build`, which creates the project and runs
+synthesis, implementation and bitstream generation. Running
+`./init_design.bash --build` directly does the same, but asks before removing
+an existing project. The bitstream is written to
+`mep-sdr.runs/impl_1/block_design_wrapper.bit`, and the timing, CDC, MTBF,
+methodology and DRC reports to `mep-sdr.runs/impl_1/post_route_reports/`;
+compare them with the
+[design rule exceptions](boards/RFSoC4x2/mep-sdr/design_rule_exceptions.md).
+`make help` lists the other targets.
+
+The 10G interface's MAC is fixed in the image (default `02:4d:45:50:00:01`), and
+the interface and destination IPv4 addresses get their reset values from the
+build (defaults `192.168.4.99` and `192.168.4.1`). Override them when the
+project is created; every board on one LAN needs its own MAC:
 
 ```bash
-vivado mep-sdr.xdc
+make build ETH_MAC=02:4d:45:50:00:02 ETH_IP=192.168.4.98 ETH_DST_IP=192.168.4.1
+# or, with the script:
+MEP_ETH_MAC=02:4d:45:50:00:02 MEP_ETH_IP=192.168.4.98 ./init_design.bash --build
 ```
+
+The defaults and the checks (unicast MAC, valid host addresses) are in
+`boards/RFSoC4x2/mep-sdr/eth_addr.tcl`; the values used are printed in the
+build log and readable from the `arp_icmp_handler_0` registers.
+
+To only create the project, run `make project` (or `./init_design.bash`
+without `--build`). This creates the Vivado project and instantiates the block
+design, which can then be opened in Vivado:
+
+```bash
+vivado mep-sdr.xpr
+```
+
+`make clean` removes the project and its build results.

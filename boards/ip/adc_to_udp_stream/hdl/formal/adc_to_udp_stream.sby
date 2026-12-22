@@ -1,0 +1,39 @@
+# adc_to_udp_stream formal checks, run by ../formal_adc_to_udp_stream.bash.
+# f1: AXI4-Stream output rules of adc_to_udp_stream_tx; f2: AXI4-Lite
+# register rules of adc_to_udp_stream_regs. The properties are inside the
+# two modules (ifdef FORMAL, macros in adc_to_udp_stream_props.vh). Each
+# group has a proof by k-induction, a self-test that must fail and a cover
+# task. f1 uses a 16-word payload (LAST_BEAT 18) so a whole packet fits the
+# cover depth; the properties do not depend on the packet length. The
+# script stages the sources first (see it for the one change it makes to a
+# copy of adc_to_udp_stream_tx.v).
+[tasks]
+f1 prv tx
+f1_selftest prv tx st1
+f1c cov tx
+f2 prv regs
+f2_selftest prv regs st2
+f2c cov regs
+
+[options]
+prv: mode prove
+prv: depth 20
+cov: mode cover
+cov: depth 40
+
+[engines]
+smtbmc yices
+
+[script]
+st1: read -define FORMAL_SELFTEST_F1
+st2: read -define FORMAL_SELFTEST_F2
+tx: read -formal -I. adc_to_udp_stream_tx.v
+regs: read -formal -I. adc_to_udp_stream_regs.v
+tx: chparam -set PAYLOAD_WORDS 16 adc_to_udp_stream_tx
+tx: prep -top adc_to_udp_stream_tx
+regs: prep -top adc_to_udp_stream_regs
+
+[files]
+../adc_to_udp_stream_tx.v
+../adc_to_udp_stream_regs.v
+../adc_to_udp_stream_props.vh

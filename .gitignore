@@ -35,7 +35,6 @@ __pycache__/
 
 # Ignore vscode files
 *.code-workspace
-.codex
 
 # Ignore Python build artifacts
 dist/
@@ -48,3 +47,14 @@ _version.py
 
 # Ignore planning files
 *_plan.md
+.cache/
+
+# LLM agent config (kept local, never tracked)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+AGENTS.override.md
+.claude/
+.codex/
+.pi/
+.mcp.json

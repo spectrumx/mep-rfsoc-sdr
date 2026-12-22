@@ -1,0 +1,12 @@
+# Results with the four-input switch, before the handler input was added. With the fifth
+# switch input idle, each run must give the same stream FIFO peaks and data
+# use: the extra input makes no stream wait longer and costs no throughput.
+# The order of frames between streams and the output FIFO peak may differ:
+# the switch's true round-robin arbiter scans from a counter that wraps at
+# NUM_SI-1, so the interleave depends on the input count. Each stream's own
+# frames stay in order (T1), and each stream has its own UDP port.
+# run         stream_fifo_max_beats  data_use  out_fifo_max_beats (reported)
+none          1038,1038,1038,1038    81.8%     1040
+none_seed2    1038,1038,1038,1038    82.0%     1046
+mac_stall     1038,1038,1038,1038    82.1%     1105
+aligned       1038,1038,1038,1038    82.5%     1226

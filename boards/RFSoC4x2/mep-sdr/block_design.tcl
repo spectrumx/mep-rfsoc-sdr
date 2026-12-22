@@ -140,7 +140,9 @@ set bCheckIPs 1
 if { $bCheckIPs == 1 } {
    # List of required IP cores for this design:
    # - adc_to_udp_stream: Custom IP for ADC data to UDP streaming
+   # - decim4_iq: Custom 4x I/Q decimator (FIR2 + FIR1a) after the RFDC
    # - function_gen_to_dac: Custom IP for RFDC DAC waveform generation
+   # - interp4_iq: Custom 4x I/Q interpolator (FIR1a + FIR2) before the RFDC DACs
    # - axi_dma: AXI Direct Memory Access controller
    # - axi_intc: AXI Interrupt Controller
    # - smartconnect: AXI SmartConnect for high-performance interconnects
@@ -152,14 +154,17 @@ if { $bCheckIPs == 1 } {
    # - xlconstant: Constant value generator
    # - proc_sys_reset: Processor system reset controller
    # - usp_rf_data_converter: RF Data Converter IP for ADC/DAC
-   # - util_ds_buf: Utility differential signal buffer
    # - util_vector_logic: Utility vector logic gates
    # - xlconcat: Utility concatenation logic
+   # - xlslice: Utility bit selection
+   # - axi_gpio: AXI GPIO (decimator mode and status)
    # - xxv_ethernet: 10GbE Ethernet MAC
    # - zynq_ultra_ps_e: Zynq UltraScale+ Processing System
    set list_check_ips "\ 
 user.org:user:adc_to_udp_stream:*\
+user.org:user:decim4_iq:1.0\
 user.org:user:function_gen_to_dac:1.0\
+user.org:user:interp4_iq:1.0\
 xilinx.com:ip:axi_dma:*\
 xilinx.com:ip:axi_intc:*\
 xilinx.com:ip:smartconnect:*\
@@ -171,9 +176,10 @@ xilinx.com:ip:clk_wiz:*\
 xilinx.com:ip:xlconstant:*\
 xilinx.com:ip:proc_sys_reset:*\
 xilinx.com:ip:usp_rf_data_converter:*\
-xilinx.com:ip:util_ds_buf:*\
 xilinx.com:ip:util_vector_logic:*\
 xilinx.com:ip:xlconcat:*\
+xilinx.com:ip:xlslice:*\
+xilinx.com:ip:axi_gpio:*\
 xilinx.com:ip:xxv_ethernet:*\
 xilinx.com:ip:zynq_ultra_ps_e:*\
 "
@@ -311,9 +317,10 @@ proc create_root_design { parentCell } {
   # Status LED output
   set led_0 [ create_bd_port -dir O -from 0 -to 0 led_0 ]
   
-  # PPS (Pulse Per Second) compensation input for timing synchronization
-  set pps_comp_in [ create_bd_port -dir I pps_comp_in ]
-  
+  # PPS (pulse per second) input: the board's comparator PPS receiver
+  # (IRIG_COMP_OUT, AJ13), sampled inside pps_sync_ctrl
+  set pps_in [ create_bd_port -dir I pps_in ]
+
   # QSFP Module Control Signals
   # Low power mode control for QSFP module
   set qsfp_lpmode_ls [ create_bd_port -dir O -from 0 -to 0 -type data qsfp_lpmode_ls ]
@@ -464,7 +471,8 @@ proc create_root_design { parentCell } {
    CONFIG.TDATA_REMAP {tdata[63:48], tdata[31:16], tdata[47:32], tdata[15:0]} \
  ] $axis_subset_converter_D
 
-  # AXI-Stream Switch - Routes data from 4 ADC streams to single Ethernet output
+  # AXI-Stream Switch - Routes the 4 ADC streams (S00-S03) and the ARP/ICMP
+  # handler's replies (S04) to the single Ethernet output
   # Uses round-robin arbitration (algorithm 3) to fairly distribute bandwidth
   # Routes data based on TLAST signal to ensure packet integrity
   set axis_switch_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:axis_switch:* axis_switch_0 ]
@@ -473,7 +481,7 @@ proc create_root_design { parentCell } {
    CONFIG.ARB_ON_MAX_XFERS {0} \
    CONFIG.HAS_TLAST {1} \
    CONFIG.ARB_ON_TLAST {1} \
-   CONFIG.NUM_SI {4} \
+   CONFIG.NUM_SI {5} \
    CONFIG.ROUTING_MODE {0} \
  ] $axis_switch_0
 
@@ -511,7 +519,7 @@ proc create_root_design { parentCell } {
   set control_input_disable1 [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:* control_input_disable1 ]
   set_property -dict [ list \
    CONFIG.CONST_VAL {0} \
-   CONFIG.CONST_WIDTH {4} \
+   CONFIG.CONST_WIDTH {5} \
  ] $control_input_disable1
 
   # Reset Controllers - Generate reset signals for different clock domains
@@ -531,10 +539,10 @@ proc create_root_design { parentCell } {
   set proc_sys_reset_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:* proc_sys_reset_0 ]
 
   # AXI Interconnect - Connects PS to peripheral IPs
-  # Provides 8 master interfaces for different peripherals
+  # Provides 11 master interfaces for different peripherals
   set ps8_0_axi_periph [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:* ps8_0_axi_periph ]
   set_property -dict [ list \
-   CONFIG.NUM_MI {8} \
+   CONFIG.NUM_MI {12} \
  ] $ps8_0_axi_periph
 
   # QSFP Module Selection - Controls QSFP module selection
@@ -556,27 +564,30 @@ proc create_root_design { parentCell } {
   
   # RFDC Instance - Main RF Data Converter IP
   # Configured for 4 ADC channels (2 per tile) and 2 DAC channels
-  # ADC0 Tile: 38.4 MHz fabric, 491.52 MHz refclk, 1.2288 GSPS sampling
-  # ADC2 Tile: 38.4 MHz fabric, 491.52 MHz refclk, 1.2288 GSPS sampling  
+  # ADC0/ADC2 tiles: nominal (and filtered-mode) config 4.096 GSPS, 16x, I/Q,
+  # 8 samples per AXIS word, 32 MHz fabric/outclk, 491.52 MHz refclk. The
+  # decim4_iq cells reduce 256 MSPS to 64 MSPS. Software selects direct mode
+  # at runtime (1.024 GSPS, FabRdVldWords 2, FabClkOutDiv /4: 32 MHz, the
+  # decimators bypassed).
   # DAC0/2 Tiles: 153.6 MHz fabric, 491.52 MHz refclk, 4.9152 GSPS sampling
-  # ADC: 16-bit samples, 16x decimation (76.8 MSPS), direct sampling
+  # ADC: 16-bit samples, 16x decimation in the RFDC (256 MSPS filtered, 64 MSPS direct)
   # DAC: 16-bit samples, 4x interpolation, 3rd Nyquist zone
   set rfdc [ create_bd_cell -type ip -vlnv xilinx.com:ip:usp_rf_data_converter:* rfdc ]
   set_property -dict [ list \
    CONFIG.ADC0_Enable {1} \
-   CONFIG.ADC0_Fabric_Freq {38.400} \
+   CONFIG.ADC0_Fabric_Freq {32.000} \
    CONFIG.ADC0_Multi_Tile_Sync {false} \
-   CONFIG.ADC0_Outclk_Freq {38.400} \
+   CONFIG.ADC0_Outclk_Freq {32.000} \
    CONFIG.ADC0_PLL_Enable {true} \
    CONFIG.ADC0_Refclk_Freq {491.520} \
-   CONFIG.ADC0_Sampling_Rate {1.2288} \
+   CONFIG.ADC0_Sampling_Rate {4.096} \
    CONFIG.ADC2_Enable {1} \
-   CONFIG.ADC2_Fabric_Freq {38.400} \
+   CONFIG.ADC2_Fabric_Freq {32.000} \
    CONFIG.ADC2_Multi_Tile_Sync {false} \
-   CONFIG.ADC2_Outclk_Freq {38.400} \
+   CONFIG.ADC2_Outclk_Freq {32.000} \
    CONFIG.ADC2_PLL_Enable {true} \
    CONFIG.ADC2_Refclk_Freq {491.520} \
-   CONFIG.ADC2_Sampling_Rate {1.2288} \
+   CONFIG.ADC2_Sampling_Rate {4.096} \
    CONFIG.ADC_Coarse_Mixer_Freq00 {0} \
    CONFIG.ADC_Coarse_Mixer_Freq01 {0} \
    CONFIG.ADC_Coarse_Mixer_Freq02 {0} \
@@ -593,14 +604,14 @@ proc create_root_design { parentCell } {
    CONFIG.ADC_Data_Type21 {1} \
    CONFIG.ADC_Data_Type22 {1} \
    CONFIG.ADC_Data_Type23 {1} \
-   CONFIG.ADC_Data_Width00 {2} \
-   CONFIG.ADC_Data_Width01 {2} \
-   CONFIG.ADC_Data_Width02 {2} \
-   CONFIG.ADC_Data_Width03 {2} \
-   CONFIG.ADC_Data_Width20 {2} \
-   CONFIG.ADC_Data_Width21 {2} \
-   CONFIG.ADC_Data_Width22 {2} \
-   CONFIG.ADC_Data_Width23 {2} \
+   CONFIG.ADC_Data_Width00 {8} \
+   CONFIG.ADC_Data_Width01 {8} \
+   CONFIG.ADC_Data_Width02 {8} \
+   CONFIG.ADC_Data_Width03 {8} \
+   CONFIG.ADC_Data_Width20 {8} \
+   CONFIG.ADC_Data_Width21 {8} \
+   CONFIG.ADC_Data_Width22 {8} \
+   CONFIG.ADC_Data_Width23 {8} \
    CONFIG.ADC_Decimation_Mode00 {16} \
    CONFIG.ADC_Decimation_Mode01 {16} \
    CONFIG.ADC_Decimation_Mode02 {16} \
@@ -643,8 +654,8 @@ proc create_root_design { parentCell } {
    CONFIG.DAC0_Outclk_Freq {32.000} \
    CONFIG.DAC0_PLL_Enable {true} \
    CONFIG.DAC0_Refclk_Freq {491.520} \
-   CONFIG.DAC0_Sampling_Rate {1.024} \
-   CONFIG.DAC_Data_Width00 {4} \
+   CONFIG.DAC0_Sampling_Rate {4.096} \
+   CONFIG.DAC_Data_Width00 {16} \
    CONFIG.DAC_Interpolation_Mode00 {16} \
    CONFIG.DAC_Mixer_Mode00 {0} \
    CONFIG.DAC_Mixer_Type00 {2} \
@@ -653,8 +664,8 @@ proc create_root_design { parentCell } {
    CONFIG.DAC2_Outclk_Freq {32.000} \
    CONFIG.DAC2_PLL_Enable {true} \
    CONFIG.DAC2_Refclk_Freq {491.520} \
-   CONFIG.DAC2_Sampling_Rate {1.024} \
-   CONFIG.DAC_Data_Width20 {4} \
+   CONFIG.DAC2_Sampling_Rate {4.096} \
+   CONFIG.DAC_Data_Width20 {16} \
    CONFIG.DAC_Interpolation_Mode20 {16} \
    CONFIG.DAC_Mixer_Mode20 {0} \
    CONFIG.DAC_Mixer_Type20 {2} \
@@ -664,6 +675,50 @@ proc create_root_design { parentCell } {
 
   # Additional Reset Controllers
   
+  # 4x I/Q decimators, one per ADC channel, between the RFDC master ports
+  # and the combiners (D = m00/m01, C = m02/m03 on tile 0; B = m20/m21,
+  # A = m22/m23 on tile 2). Filtered mode: FIR2 + FIR1a with a 17-beat start
+  # flush; direct mode: lanes 0-1 passed straight through.
+  set decim4_A [ create_bd_cell -type ip -vlnv user.org:user:decim4_iq:1.0 decim4_A ]
+  set decim4_B [ create_bd_cell -type ip -vlnv user.org:user:decim4_iq:1.0 decim4_B ]
+  set decim4_C [ create_bd_cell -type ip -vlnv user.org:user:decim4_iq:1.0 decim4_C ]
+  set decim4_D [ create_bd_cell -type ip -vlnv user.org:user:decim4_iq:1.0 decim4_D ]
+
+  # Decimator control on ps8_0_axi_periph/M11 (0xA00E0000). Channel 1
+  # (outputs): bit 0 mode (1 = filtered, the boot default, matching the
+  # RFDC's nominal 4.096 GSPS config), bit 1 saturation clear (decimators
+  # and interpolators). Channel 2 (inputs): bits 0-3 mode in use on A-D,
+  # bits 4-7 sticky saturation A-D, bits 8-9 interpolator saturation on
+  # DAC A and DAC B.
+  set axi_gpio_decim [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:* axi_gpio_decim ]
+  set_property -dict [ list \
+   CONFIG.C_IS_DUAL {1} \
+   CONFIG.C_ALL_OUTPUTS {1} \
+   CONFIG.C_GPIO_WIDTH {2} \
+   CONFIG.C_DOUT_DEFAULT {0x00000001} \
+   CONFIG.C_ALL_INPUTS_2 {1} \
+   CONFIG.C_GPIO2_WIDTH {10} \
+ ] $axi_gpio_decim
+
+  set decim_mode_bit [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlslice:* decim_mode_bit ]
+  set_property -dict [ list \
+   CONFIG.DIN_WIDTH {2} \
+   CONFIG.DIN_FROM {0} \
+   CONFIG.DIN_TO {0} \
+ ] $decim_mode_bit
+
+  set decim_sat_clear_bit [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlslice:* decim_sat_clear_bit ]
+  set_property -dict [ list \
+   CONFIG.DIN_WIDTH {2} \
+   CONFIG.DIN_FROM {1} \
+   CONFIG.DIN_TO {1} \
+ ] $decim_sat_clear_bit
+
+  set decim_status [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlconcat:* decim_status ]
+  set_property -dict [ list \
+   CONFIG.NUM_PORTS {10} \
+ ] $decim_status
+
   # ADC2 clock domain reset controller (307.2 MHz)
   set rst_307M2 [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:* rst_307M2 ]
 
@@ -678,12 +733,6 @@ proc create_root_design { parentCell } {
    CONFIG.CONST_WIDTH {56} \
  ] $tx_preamble
 
-  # Differential Signal Buffer - Buffers PPS input signal
-  # Converts differential PPS signal to single-ended clock
-  set util_ds_buf_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf:* util_ds_buf_0 ]
-  set_property -dict [ list \
-   CONFIG.C_BUF_TYPE {BUFG} \
- ] $util_ds_buf_0
 
 
 
@@ -694,6 +743,13 @@ proc create_root_design { parentCell } {
   
   # 10GbE Ethernet MAC - Handles high-speed UDP data transmission
   # Configured for 10 Gbps line rate with BASE-R encoding
+  #
+  # Two cores because the RFSoC 4x2 crosses the QSFP28 lanes between GT
+  # channels of quad 128: QSFP lane 0 (the QSFP-to-SFP+ adapter) transmits
+  # on GTYE4_CHANNEL_X0Y4 (Y35) but receives on X0Y7 (R38); X0Y4's receiver
+  # is QSFP lane 3. Core 0 (X0Y4) sends the streams and replies; core 1
+  # (X0Y7) receives for arp_icmp_handler_0. Core 0's RX and core 1's TX
+  # face unused QSFP lanes.
   set xxv_ethernet_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:xxv_ethernet:* xxv_ethernet_0 ]
   set_property -dict [ list \
    CONFIG.BASE_R_KR {BASE-R} \
@@ -701,6 +757,10 @@ proc create_root_design { parentCell } {
    CONFIG.ENABLE_TX_FLOW_CONTROL_LOGIC {0} \
    CONFIG.GT_REF_CLK_FREQ {156.25} \
    CONFIG.LINE_RATE {10} \
+   CONFIG.NUM_OF_CORES {2} \
+   CONFIG.GT_GROUP_SELECT {Quad_X0Y1} \
+   CONFIG.LANE1_GT_LOC {X0Y4} \
+   CONFIG.LANE2_GT_LOC {X0Y7} \
  ] $xxv_ethernet_0
 
   ##################################################################
@@ -2162,6 +2222,51 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   # Function Generator to DAC A - Generates waveform samples for RFDC DAC 2 / breakout port A
   set function_gen_to_dac_A [ create_bd_cell -type ip -vlnv user.org:user:function_gen_to_dac:1.0 function_gen_to_dac_A ]
 
+  # 4x I/Q interpolators between the generators (64 MSPS, 2 samples per
+  # 32 MHz beat) and the RFDC DACs (256 MSPS in, 16 words per beat, 16x to
+  # 4.096 GSPS).
+  set interp4_B [ create_bd_cell -type ip -vlnv user.org:user:interp4_iq:1.0 interp4_B ]
+  set interp4_A [ create_bd_cell -type ip -vlnv user.org:user:interp4_iq:1.0 interp4_A ]
+
+  # PPS RFDC stream-start controller. Its controlled reset outputs drive only
+  # the matching RFDC ADC AXIS reset inputs; downstream reset domains remain on
+  # their original proc_sys_reset nets.
+  set pps_sync_ctrl_0 [ create_bd_cell -type ip -vlnv user.org:user:pps_sync_ctrl:1.0 pps_sync_ctrl_0 ]
+
+  # PPS sampling clocks: 8x each ADC tile fabric clock (32 -> 256 MHz),
+  # phase-aligned to it, so pps_sync_ctrl can place each PPS edge to an
+  # eighth of a tile clock. pps_sync_ctrl resets each MMCM until it locks
+  # after the tile clock restarts (tile PLL relock on an RX retune).
+  foreach tile {0 2} {
+    set clk_wiz_pps [ create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:* clk_wiz_pps$tile ]
+    set_property -dict [ list \
+     CONFIG.PRIM_IN_FREQ {32.000} \
+     CONFIG.PRIM_SOURCE {No_buffer} \
+     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {256.000} \
+     CONFIG.USE_PHASE_ALIGNMENT {true} \
+     CONFIG.USE_LOCKED {true} \
+     CONFIG.USE_RESET {true} \
+     CONFIG.RESET_PORT {reset} \
+     CONFIG.RESET_TYPE {ACTIVE_HIGH} \
+   ] $clk_wiz_pps
+  }
+
+  # ARP/ICMP handler: the addresses of the 10G interface. Receives the MAC's
+  # RX stream (core 1, rx_clk_out_1), answers ARP requests and ICMP echo
+  # requests for the interface IP, resolves the destination's MAC by ARP, and
+  # drives the interface and destination addresses to the four streams on
+  # tx_clk_out_0. Its replies and ARP requests go to the switch's fifth input.
+  # The MAC is fixed here; both IPs are registers whose reset values are set
+  # here. All three come from eth_addr.tcl (make variables ETH_MAC, ETH_IP,
+  # ETH_DST_IP).
+  source [file join $script_folder eth_addr.tcl]
+  set arp_icmp_handler_0 [ create_bd_cell -type ip -vlnv user.org:user:arp_icmp_handler:1.0 arp_icmp_handler_0 ]
+  set_property -dict [ list \
+   CONFIG.MAC_ADDR "0x[string toupper [dict get $eth_addr_values mac_hex]]" \
+   CONFIG.DEFAULT_IP "0x[string toupper [dict get $eth_addr_values ip_hex]]" \
+   CONFIG.DEFAULT_DST_IP "0x[string toupper [dict get $eth_addr_values dst_ip_hex]]" \
+ ] $arp_icmp_handler_0
+
   # DAC0 stream clock domain reset controller
   # This reset domain follows rfdc/clk_dac0 and drives the RFDC DAC input stream path.
   set proc_sys_reset_1 [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:* proc_sys_reset_1 ]
@@ -2208,8 +2313,10 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_intf_net -intf_net diff_clock_rtl_1 [get_bd_intf_ports diff_clock_rtl] [get_bd_intf_pins xxv_ethernet_0/gt_ref_clk]
 
   # DAC waveform streams into RFDC DAC 0/2
-  connect_bd_intf_net -intf_net function_gen_to_dac_B_M00_AXIS [get_bd_intf_pins function_gen_to_dac_B/M00_AXIS] [get_bd_intf_pins rfdc/s00_axis]
-  connect_bd_intf_net -intf_net function_gen_to_dac_A_M00_AXIS [get_bd_intf_pins function_gen_to_dac_A/M00_AXIS] [get_bd_intf_pins rfdc/s20_axis]
+  connect_bd_intf_net -intf_net function_gen_to_dac_B_M00_AXIS [get_bd_intf_pins function_gen_to_dac_B/M00_AXIS] [get_bd_intf_pins interp4_B/S_AXIS]
+  connect_bd_intf_net -intf_net interp4_B_M_AXIS [get_bd_intf_pins interp4_B/M_AXIS] [get_bd_intf_pins rfdc/s00_axis]
+  connect_bd_intf_net -intf_net function_gen_to_dac_A_M00_AXIS [get_bd_intf_pins function_gen_to_dac_A/M00_AXIS] [get_bd_intf_pins interp4_A/S_AXIS]
+  connect_bd_intf_net -intf_net interp4_A_M_AXIS [get_bd_intf_pins interp4_A/M_AXIS] [get_bd_intf_pins rfdc/s20_axis]
 
   connect_bd_intf_net -intf_net ps8_0_axi_periph_M00_AXI [get_bd_intf_pins ps8_0_axi_periph/M00_AXI] [get_bd_intf_pins xxv_ethernet_0/s_axi_0]
   connect_bd_intf_net -intf_net ps8_0_axi_periph_M01_AXI [get_bd_intf_pins adc_to_udp_stream_B/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M01_AXI]
@@ -2220,14 +2327,28 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_intf_net -intf_net ps8_0_axi_periph_M05_AXI [get_bd_intf_pins adc_to_udp_stream_D/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M05_AXI]
   connect_bd_intf_net -intf_net ps8_0_axi_periph_M06_AXI [get_bd_intf_pins function_gen_to_dac_B/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M06_AXI]
   connect_bd_intf_net -intf_net ps8_0_axi_periph_M07_AXI [get_bd_intf_pins function_gen_to_dac_A/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M07_AXI]
-  connect_bd_intf_net -intf_net rfdc_m00_axis [get_bd_intf_pins axis_combiner_D/S00_AXIS] [get_bd_intf_pins rfdc/m00_axis]
-  connect_bd_intf_net -intf_net rfdc_m01_axis [get_bd_intf_pins axis_combiner_D/S01_AXIS] [get_bd_intf_pins rfdc/m01_axis]
-  connect_bd_intf_net -intf_net rfdc_m02_axis [get_bd_intf_pins axis_combiner_C/S00_AXIS] [get_bd_intf_pins rfdc/m02_axis]
-  connect_bd_intf_net -intf_net rfdc_m03_axis [get_bd_intf_pins axis_combiner_C/S01_AXIS] [get_bd_intf_pins rfdc/m03_axis]
-  connect_bd_intf_net -intf_net rfdc_m20_axis [get_bd_intf_pins axis_combiner_B/S00_AXIS] [get_bd_intf_pins rfdc/m20_axis]
-  connect_bd_intf_net -intf_net rfdc_m21_axis [get_bd_intf_pins axis_combiner_B/S01_AXIS] [get_bd_intf_pins rfdc/m21_axis]
-  connect_bd_intf_net -intf_net rfdc_m22_axis [get_bd_intf_pins axis_combiner_A/S00_AXIS] [get_bd_intf_pins rfdc/m22_axis]
-  connect_bd_intf_net -intf_net rfdc_m23_axis [get_bd_intf_pins axis_combiner_A/S01_AXIS] [get_bd_intf_pins rfdc/m23_axis]
+  connect_bd_intf_net -intf_net ps8_0_axi_periph_M08_AXI [get_bd_intf_pins pps_sync_ctrl_0/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M08_AXI]
+  connect_bd_intf_net -intf_net ps8_0_axi_periph_M09_AXI [get_bd_intf_pins arp_icmp_handler_0/S00_AXI] [get_bd_intf_pins ps8_0_axi_periph/M09_AXI]
+  connect_bd_intf_net -intf_net ps8_0_axi_periph_M10_AXI [get_bd_intf_pins ps8_0_axi_periph/M10_AXI] [get_bd_intf_pins xxv_ethernet_0/s_axi_1]
+  connect_bd_intf_net -intf_net ps8_0_axi_periph_M11_AXI [get_bd_intf_pins ps8_0_axi_periph/M11_AXI] [get_bd_intf_pins axi_gpio_decim/S_AXI]
+  connect_bd_intf_net -intf_net xxv_ethernet_0_axis_rx_1 [get_bd_intf_pins xxv_ethernet_0/axis_rx_1] [get_bd_intf_pins arp_icmp_handler_0/S_AXIS_RX]
+  connect_bd_intf_net -intf_net arp_icmp_handler_0_M_AXIS_TX [get_bd_intf_pins arp_icmp_handler_0/M_AXIS_TX] [get_bd_intf_pins axis_switch_0/S04_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m00_axis [get_bd_intf_pins rfdc/m00_axis] [get_bd_intf_pins decim4_D/S_AXIS_I]
+  connect_bd_intf_net -intf_net decim4_D_M_AXIS_I [get_bd_intf_pins decim4_D/M_AXIS_I] [get_bd_intf_pins axis_combiner_D/S00_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m01_axis [get_bd_intf_pins rfdc/m01_axis] [get_bd_intf_pins decim4_D/S_AXIS_Q]
+  connect_bd_intf_net -intf_net decim4_D_M_AXIS_Q [get_bd_intf_pins decim4_D/M_AXIS_Q] [get_bd_intf_pins axis_combiner_D/S01_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m02_axis [get_bd_intf_pins rfdc/m02_axis] [get_bd_intf_pins decim4_C/S_AXIS_I]
+  connect_bd_intf_net -intf_net decim4_C_M_AXIS_I [get_bd_intf_pins decim4_C/M_AXIS_I] [get_bd_intf_pins axis_combiner_C/S00_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m03_axis [get_bd_intf_pins rfdc/m03_axis] [get_bd_intf_pins decim4_C/S_AXIS_Q]
+  connect_bd_intf_net -intf_net decim4_C_M_AXIS_Q [get_bd_intf_pins decim4_C/M_AXIS_Q] [get_bd_intf_pins axis_combiner_C/S01_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m20_axis [get_bd_intf_pins rfdc/m20_axis] [get_bd_intf_pins decim4_B/S_AXIS_I]
+  connect_bd_intf_net -intf_net decim4_B_M_AXIS_I [get_bd_intf_pins decim4_B/M_AXIS_I] [get_bd_intf_pins axis_combiner_B/S00_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m21_axis [get_bd_intf_pins rfdc/m21_axis] [get_bd_intf_pins decim4_B/S_AXIS_Q]
+  connect_bd_intf_net -intf_net decim4_B_M_AXIS_Q [get_bd_intf_pins decim4_B/M_AXIS_Q] [get_bd_intf_pins axis_combiner_B/S01_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m22_axis [get_bd_intf_pins rfdc/m22_axis] [get_bd_intf_pins decim4_A/S_AXIS_I]
+  connect_bd_intf_net -intf_net decim4_A_M_AXIS_I [get_bd_intf_pins decim4_A/M_AXIS_I] [get_bd_intf_pins axis_combiner_A/S00_AXIS]
+  connect_bd_intf_net -intf_net rfdc_m23_axis [get_bd_intf_pins rfdc/m23_axis] [get_bd_intf_pins decim4_A/S_AXIS_Q]
+  connect_bd_intf_net -intf_net decim4_A_M_AXIS_Q [get_bd_intf_pins decim4_A/M_AXIS_Q] [get_bd_intf_pins axis_combiner_A/S01_AXIS]
   connect_bd_intf_net -intf_net rfdc_vout00 [get_bd_intf_ports vout00] [get_bd_intf_pins rfdc/vout00]
   connect_bd_intf_net -intf_net rfdc_vout20 [get_bd_intf_ports vout20] [get_bd_intf_pins rfdc/vout20]
   connect_bd_intf_net -intf_net sysref_in_1 [get_bd_intf_ports sysref_in] [get_bd_intf_pins rfdc/sysref_in]
@@ -2249,31 +2370,56 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   
   # Ethernet clock connections
   connect_bd_net -net cmac_gt_rxusrclk2 [get_bd_pins xxv_ethernet_0/rx_clk_out_0] [get_bd_pins xxv_ethernet_0/rx_core_clk_0]
+  # Stream addresses: defined once in the handler, on tx_clk_out_0 (the
+  # streams' m00_axis_aclk).
+  foreach port {src_mac src_ip dst_ip dst_mac dst_valid} {
+    connect_bd_net -net arp_icmp_handler_0_${port} [get_bd_pins arp_icmp_handler_0/${port}] \
+      [get_bd_pins adc_to_udp_stream_A/${port}] [get_bd_pins adc_to_udp_stream_B/${port}] \
+      [get_bd_pins adc_to_udp_stream_C/${port}] [get_bd_pins adc_to_udp_stream_D/${port}]
+  }
+  connect_bd_net -net xxv_ethernet_0_rx_clk_out_1 [get_bd_pins xxv_ethernet_0/rx_clk_out_1] [get_bd_pins xxv_ethernet_0/rx_core_clk_1] [get_bd_pins arp_icmp_handler_0/rx_aclk]
+  connect_bd_net -net xxv_ethernet_0_user_rx_reset_1 [get_bd_pins xxv_ethernet_0/user_rx_reset_1] [get_bd_pins arp_icmp_handler_0/rx_reset]
   
   # Ethernet TX clock distribution to all UDP stream and FIFO blocks
-  connect_bd_net -net cmac_gt_txusrclk2 [get_bd_pins adc_to_udp_stream_A/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_B/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_C/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_D/m00_axis_aclk] [get_bd_pins axis_data_fifo_0/s_axis_aclk] [get_bd_pins axis_data_fifo_A/s_axis_aclk] [get_bd_pins axis_data_fifo_B/s_axis_aclk] [get_bd_pins axis_data_fifo_C/s_axis_aclk] [get_bd_pins axis_data_fifo_D/s_axis_aclk] [get_bd_pins axis_switch_0/aclk] [get_bd_pins eth_tx_clk_reset/slowest_sync_clk] [get_bd_pins xxv_ethernet_0/tx_clk_out_0]
+  connect_bd_net -net cmac_gt_txusrclk2 [get_bd_pins adc_to_udp_stream_A/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_B/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_C/m00_axis_aclk] [get_bd_pins adc_to_udp_stream_D/m00_axis_aclk] [get_bd_pins axis_data_fifo_0/s_axis_aclk] [get_bd_pins axis_data_fifo_A/s_axis_aclk] [get_bd_pins axis_data_fifo_B/s_axis_aclk] [get_bd_pins axis_data_fifo_C/s_axis_aclk] [get_bd_pins axis_data_fifo_D/s_axis_aclk] [get_bd_pins axis_switch_0/aclk] [get_bd_pins eth_tx_clk_reset/slowest_sync_clk] [get_bd_pins xxv_ethernet_0/tx_clk_out_0] [get_bd_pins arp_icmp_handler_0/tx_aclk]
   connect_bd_net -net control_input_disable1_dout [get_bd_pins axis_switch_0/s_req_suppress] [get_bd_pins control_input_disable1/dout]
-  connect_bd_net -net pps_comp_in_1 [get_bd_ports led_0] [get_bd_pins adc_to_udp_stream_A/pps_comp] [get_bd_pins adc_to_udp_stream_B/pps_comp] [get_bd_pins adc_to_udp_stream_C/pps_comp] [get_bd_pins adc_to_udp_stream_D/pps_comp] [get_bd_pins util_ds_buf_0/BUFG_O]
-  connect_bd_net -net pps_comp_in_2 [get_bd_ports pps_comp_in] [get_bd_pins util_ds_buf_0/BUFG_I]
-  connect_bd_net -net proc_sys_reset_0_peripheral_aresetn [get_bd_pins adc_to_udp_stream_C/s01_axis_aresetn] [get_bd_pins adc_to_udp_stream_D/s01_axis_aresetn] [get_bd_pins axis_combiner_C/aresetn] [get_bd_pins axis_combiner_D/aresetn] [get_bd_pins axis_subset_converter_C/aresetn] [get_bd_pins axis_subset_converter_D/aresetn] [get_bd_pins proc_sys_reset_0/peripheral_aresetn] [get_bd_pins rfdc/m0_axis_aresetn]
-  connect_bd_net -net proc_sys_reset_1_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_B/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_C/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_D/m00_axis_aresetn] [get_bd_pins axis_data_fifo_0/s_axis_aresetn] [get_bd_pins axis_data_fifo_A/s_axis_aresetn] [get_bd_pins axis_data_fifo_B/s_axis_aresetn] [get_bd_pins axis_data_fifo_C/s_axis_aresetn] [get_bd_pins axis_data_fifo_D/s_axis_aresetn] [get_bd_pins axis_switch_0/aresetn] [get_bd_pins eth_tx_clk_reset/peripheral_aresetn]
-  connect_bd_net -net proc_sys_reset_1_peripheral_aresetn1 [get_bd_pins proc_sys_reset_1/peripheral_aresetn] [get_bd_pins function_gen_to_dac_B/m00_axis_aresetn] [get_bd_pins rfdc/s0_axis_aresetn]
-  connect_bd_net -net proc_sys_reset_2_peripheral_aresetn [get_bd_pins proc_sys_reset_2/peripheral_aresetn] [get_bd_pins function_gen_to_dac_A/m00_axis_aresetn] [get_bd_pins rfdc/s2_axis_aresetn]
+  # PPS: the pin goes only to pps_sync_ctrl, which synchronizes it. Each
+  # tile's PPS strobe (one tile clock per edge) goes to that tile's two
+  # streams; the LED shows the synchronized PPS level.
+  connect_bd_net -net pps_in_1 [get_bd_ports pps_in] [get_bd_pins pps_sync_ctrl_0/pps_async]
+  connect_bd_net -net pps_led [get_bd_ports led_0] [get_bd_pins pps_sync_ctrl_0/pps_led]
+  connect_bd_net -net pps_tile0 [get_bd_pins pps_sync_ctrl_0/tile0_pps] [get_bd_pins adc_to_udp_stream_C/pps_tile] [get_bd_pins adc_to_udp_stream_D/pps_tile]
+  connect_bd_net -net pps_tile2 [get_bd_pins pps_sync_ctrl_0/tile2_pps] [get_bd_pins adc_to_udp_stream_A/pps_tile] [get_bd_pins adc_to_udp_stream_B/pps_tile]
+  # PPS sampling MMCMs: clock, lock and reset for each tile
+  foreach tile {0 2} {
+    connect_bd_net -net pps_fast_clk$tile [get_bd_pins clk_wiz_pps$tile/clk_out1] [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_clk]
+    connect_bd_net -net pps_fast_locked$tile [get_bd_pins clk_wiz_pps$tile/locked] [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_locked]
+    connect_bd_net -net pps_fast_reset$tile [get_bd_pins pps_sync_ctrl_0/tile${tile}_fast_reset] [get_bd_pins clk_wiz_pps$tile/reset]
+  }
+  # PPS-controlled reset topology: each controller output has authority over only
+  # its matching RFDC ADC AXIS reset. Both STARTED outputs are status-only and
+  # intentionally have no block-design connection.
+  connect_bd_net -net pps_tile0_controlled_resetn [get_bd_pins pps_sync_ctrl_0/tile0_controlled_resetn] [get_bd_pins rfdc/m0_axis_aresetn]
+  connect_bd_net -net pps_tile2_controlled_resetn [get_bd_pins pps_sync_ctrl_0/tile2_controlled_resetn] [get_bd_pins rfdc/m2_axis_aresetn]
+  connect_bd_net -net proc_sys_reset_0_peripheral_aresetn [get_bd_pins adc_to_udp_stream_C/s01_axis_aresetn] [get_bd_pins adc_to_udp_stream_D/s01_axis_aresetn] [get_bd_pins axis_combiner_C/aresetn] [get_bd_pins axis_combiner_D/aresetn] [get_bd_pins axis_subset_converter_C/aresetn] [get_bd_pins axis_subset_converter_D/aresetn] [get_bd_pins pps_sync_ctrl_0/tile0_base_resetn] [get_bd_pins proc_sys_reset_0/peripheral_aresetn] [get_bd_pins decim4_C/aresetn] [get_bd_pins decim4_D/aresetn]
+  connect_bd_net -net proc_sys_reset_1_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_B/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_C/m00_axis_aresetn] [get_bd_pins adc_to_udp_stream_D/m00_axis_aresetn] [get_bd_pins axis_data_fifo_0/s_axis_aresetn] [get_bd_pins axis_data_fifo_A/s_axis_aresetn] [get_bd_pins axis_data_fifo_B/s_axis_aresetn] [get_bd_pins axis_data_fifo_C/s_axis_aresetn] [get_bd_pins axis_data_fifo_D/s_axis_aresetn] [get_bd_pins axis_switch_0/aresetn] [get_bd_pins eth_tx_clk_reset/peripheral_aresetn] [get_bd_pins arp_icmp_handler_0/tx_aresetn]
+  connect_bd_net -net proc_sys_reset_1_peripheral_aresetn1 [get_bd_pins proc_sys_reset_1/peripheral_aresetn] [get_bd_pins function_gen_to_dac_B/m00_axis_aresetn] [get_bd_pins interp4_B/aresetn] [get_bd_pins rfdc/s0_axis_aresetn]
+  connect_bd_net -net proc_sys_reset_2_peripheral_aresetn [get_bd_pins proc_sys_reset_2/peripheral_aresetn] [get_bd_pins function_gen_to_dac_A/m00_axis_aresetn] [get_bd_pins interp4_A/aresetn] [get_bd_pins rfdc/s2_axis_aresetn]
   connect_bd_net -net qsfp_sel_dout [get_bd_ports qsfp_lpmode_ls] [get_bd_ports qsfp_modsell_ls] [get_bd_pins qsfp_sel/dout]
-  connect_bd_net -net rfdc_clk_adc0 [get_bd_pins adc_to_udp_stream_C/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_D/s01_axis_aclk] [get_bd_pins axis_combiner_C/aclk] [get_bd_pins axis_combiner_D/aclk] [get_bd_pins axis_subset_converter_C/aclk] [get_bd_pins axis_subset_converter_D/aclk] [get_bd_pins proc_sys_reset_0/slowest_sync_clk] [get_bd_pins rfdc/clk_adc0] [get_bd_pins rfdc/m0_axis_aclk]
-  connect_bd_net -net rfdc_clk_adc2 [get_bd_pins adc_to_udp_stream_A/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_B/s01_axis_aclk] [get_bd_pins axis_combiner_A/aclk] [get_bd_pins axis_combiner_B/aclk] [get_bd_pins axis_subset_converter_A/aclk] [get_bd_pins axis_subset_converter_B/aclk] [get_bd_pins rfdc/clk_adc2] [get_bd_pins rfdc/m2_axis_aclk] [get_bd_pins rst_307M2/slowest_sync_clk]
-  connect_bd_net -net rfdc_clk_dac0 [get_bd_pins rfdc/clk_dac0] [get_bd_pins function_gen_to_dac_B/m00_axis_aclk] [get_bd_pins proc_sys_reset_1/slowest_sync_clk] [get_bd_pins rfdc/s0_axis_aclk]
-  connect_bd_net -net rfdc_clk_dac2 [get_bd_pins rfdc/clk_dac2] [get_bd_pins function_gen_to_dac_A/m00_axis_aclk] [get_bd_pins proc_sys_reset_2/slowest_sync_clk] [get_bd_pins rfdc/s2_axis_aclk]
-  connect_bd_net -net rst_307M2_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/s01_axis_aresetn] [get_bd_pins adc_to_udp_stream_B/s01_axis_aresetn] [get_bd_pins axis_combiner_A/aresetn] [get_bd_pins axis_combiner_B/aresetn] [get_bd_pins axis_subset_converter_A/aresetn] [get_bd_pins axis_subset_converter_B/aresetn] [get_bd_pins rfdc/m2_axis_aresetn] [get_bd_pins rst_307M2/peripheral_aresetn]
-  connect_bd_net -net rst_ps8_0_96M_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_B/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_C/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_D/s00_axi_aresetn] [get_bd_pins clk_wiz_0/resetn] [get_bd_pins ps8_0_axi_periph/ARESETN] [get_bd_pins ps8_0_axi_periph/M00_ARESETN] [get_bd_pins ps8_0_axi_periph/M01_ARESETN] [get_bd_pins ps8_0_axi_periph/M02_ARESETN] [get_bd_pins ps8_0_axi_periph/M03_ARESETN] [get_bd_pins ps8_0_axi_periph/M04_ARESETN] [get_bd_pins ps8_0_axi_periph/M05_ARESETN] [get_bd_pins ps8_0_axi_periph/M06_ARESETN] [get_bd_pins ps8_0_axi_periph/M07_ARESETN] [get_bd_pins ps8_0_axi_periph/S00_ARESETN] [get_bd_pins rfdc/s_axi_aresetn] [get_bd_pins rst_ps8_0_96M/peripheral_aresetn] [get_bd_pins xxv_ethernet_0/s_axi_aresetn_0] [get_bd_pins function_gen_to_dac_A/s00_axi_aresetn] [get_bd_pins function_gen_to_dac_B/s00_axi_aresetn]
+  connect_bd_net -net rfdc_clk_adc0 [get_bd_pins adc_to_udp_stream_C/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_D/s01_axis_aclk] [get_bd_pins axis_combiner_C/aclk] [get_bd_pins axis_combiner_D/aclk] [get_bd_pins axis_subset_converter_C/aclk] [get_bd_pins axis_subset_converter_D/aclk] [get_bd_pins pps_sync_ctrl_0/tile0_clk] [get_bd_pins clk_wiz_pps0/clk_in1] [get_bd_pins proc_sys_reset_0/slowest_sync_clk] [get_bd_pins rfdc/clk_adc0] [get_bd_pins rfdc/m0_axis_aclk] [get_bd_pins decim4_C/aclk] [get_bd_pins decim4_D/aclk]
+  connect_bd_net -net rfdc_clk_adc2 [get_bd_pins adc_to_udp_stream_A/s01_axis_aclk] [get_bd_pins adc_to_udp_stream_B/s01_axis_aclk] [get_bd_pins axis_combiner_A/aclk] [get_bd_pins axis_combiner_B/aclk] [get_bd_pins axis_subset_converter_A/aclk] [get_bd_pins axis_subset_converter_B/aclk] [get_bd_pins pps_sync_ctrl_0/tile2_clk] [get_bd_pins clk_wiz_pps2/clk_in1] [get_bd_pins rfdc/clk_adc2] [get_bd_pins rfdc/m2_axis_aclk] [get_bd_pins decim4_A/aclk] [get_bd_pins decim4_B/aclk] [get_bd_pins rst_307M2/slowest_sync_clk]
+  connect_bd_net -net rfdc_clk_dac0 [get_bd_pins rfdc/clk_dac0] [get_bd_pins function_gen_to_dac_B/m00_axis_aclk] [get_bd_pins interp4_B/aclk] [get_bd_pins proc_sys_reset_1/slowest_sync_clk] [get_bd_pins rfdc/s0_axis_aclk]
+  connect_bd_net -net rfdc_clk_dac2 [get_bd_pins rfdc/clk_dac2] [get_bd_pins function_gen_to_dac_A/m00_axis_aclk] [get_bd_pins interp4_A/aclk] [get_bd_pins proc_sys_reset_2/slowest_sync_clk] [get_bd_pins rfdc/s2_axis_aclk]
+  connect_bd_net -net rst_307M2_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/s01_axis_aresetn] [get_bd_pins adc_to_udp_stream_B/s01_axis_aresetn] [get_bd_pins axis_combiner_A/aresetn] [get_bd_pins axis_combiner_B/aresetn] [get_bd_pins axis_subset_converter_A/aresetn] [get_bd_pins axis_subset_converter_B/aresetn] [get_bd_pins pps_sync_ctrl_0/tile2_base_resetn] [get_bd_pins rst_307M2/peripheral_aresetn] [get_bd_pins decim4_A/aresetn] [get_bd_pins decim4_B/aresetn]
+  connect_bd_net -net rst_ps8_0_96M_peripheral_aresetn [get_bd_pins adc_to_udp_stream_A/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_B/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_C/s00_axi_aresetn] [get_bd_pins adc_to_udp_stream_D/s00_axi_aresetn] [get_bd_pins clk_wiz_0/resetn] [get_bd_pins pps_sync_ctrl_0/s00_axi_aresetn] [get_bd_pins pps_sync_ctrl_0/timing_resetn] [get_bd_pins ps8_0_axi_periph/ARESETN] [get_bd_pins ps8_0_axi_periph/M00_ARESETN] [get_bd_pins ps8_0_axi_periph/M01_ARESETN] [get_bd_pins ps8_0_axi_periph/M02_ARESETN] [get_bd_pins ps8_0_axi_periph/M03_ARESETN] [get_bd_pins ps8_0_axi_periph/M04_ARESETN] [get_bd_pins ps8_0_axi_periph/M05_ARESETN] [get_bd_pins ps8_0_axi_periph/M06_ARESETN] [get_bd_pins ps8_0_axi_periph/M07_ARESETN] [get_bd_pins ps8_0_axi_periph/M08_ARESETN] [get_bd_pins ps8_0_axi_periph/M09_ARESETN] [get_bd_pins ps8_0_axi_periph/M10_ARESETN] [get_bd_pins ps8_0_axi_periph/M11_ARESETN] [get_bd_pins axi_gpio_decim/s_axi_aresetn] [get_bd_pins xxv_ethernet_0/s_axi_aresetn_1] [get_bd_pins ps8_0_axi_periph/S00_ARESETN] [get_bd_pins rfdc/s_axi_aresetn] [get_bd_pins rst_ps8_0_96M/peripheral_aresetn] [get_bd_pins xxv_ethernet_0/s_axi_aresetn_0] [get_bd_pins function_gen_to_dac_A/s00_axi_aresetn] [get_bd_pins function_gen_to_dac_B/s00_axi_aresetn] [get_bd_pins arp_icmp_handler_0/s00_axi_aresetn]
   connect_bd_net -net rst_ps8_0_96M_peripheral_reset [get_bd_pins rst_ps8_0_96M/peripheral_reset] [get_bd_pins xxv_ethernet_0/sys_reset]
   
   
-  connect_bd_net -net xlconstant_0_dout [get_bd_pins reset_disable/dout] [get_bd_pins xxv_ethernet_0/gtwiz_reset_rx_datapath_0] [get_bd_pins xxv_ethernet_0/gtwiz_reset_tx_datapath_0] [get_bd_pins xxv_ethernet_0/qpllreset_in_0] [get_bd_pins xxv_ethernet_0/rx_reset_0] [get_bd_pins xxv_ethernet_0/tx_reset_0]
-  connect_bd_net -net xlconstant_0_dout1 [get_bd_pins tx_preamble/dout] [get_bd_pins xxv_ethernet_0/tx_preamblein_0]
-  connect_bd_net -net xlconstant_1_dout [get_bd_pins gt_clk_select/dout] [get_bd_pins xxv_ethernet_0/rxoutclksel_in_0] [get_bd_pins xxv_ethernet_0/txoutclksel_in_0]
-  connect_bd_net -net xlconstant_2_dout [get_bd_pins control_input_disable/dout] [get_bd_pins xxv_ethernet_0/ctl_tx_send_idle_0] [get_bd_pins xxv_ethernet_0/ctl_tx_send_lfi_0] [get_bd_pins xxv_ethernet_0/ctl_tx_send_rfi_0]
-  connect_bd_net -net zynq_ultra_ps_e_0_pl_clk0 [get_bd_pins adc_to_udp_stream_A/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_B/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_C/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_D/s00_axi_aclk] [get_bd_pins clk_wiz_0/clk_in1] [get_bd_pins ps8_0_axi_periph/ACLK] [get_bd_pins ps8_0_axi_periph/M00_ACLK] [get_bd_pins ps8_0_axi_periph/M01_ACLK] [get_bd_pins ps8_0_axi_periph/M02_ACLK] [get_bd_pins ps8_0_axi_periph/M03_ACLK] [get_bd_pins ps8_0_axi_periph/M04_ACLK] [get_bd_pins ps8_0_axi_periph/M05_ACLK] [get_bd_pins ps8_0_axi_periph/M06_ACLK] [get_bd_pins ps8_0_axi_periph/M07_ACLK] [get_bd_pins ps8_0_axi_periph/S00_ACLK] [get_bd_pins rfdc/s_axi_aclk] [get_bd_pins rst_ps8_0_96M/slowest_sync_clk] [get_bd_pins xxv_ethernet_0/dclk] [get_bd_pins xxv_ethernet_0/s_axi_aclk_0] [get_bd_pins zynq_ultra_ps_e_0/maxihpm0_fpd_aclk] [get_bd_pins zynq_ultra_ps_e_0/saxihp2_fpd_aclk] [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins function_gen_to_dac_A/s00_axi_aclk] [get_bd_pins function_gen_to_dac_B/s00_axi_aclk]
+  connect_bd_net -net xlconstant_0_dout [get_bd_pins reset_disable/dout] [get_bd_pins xxv_ethernet_0/gtwiz_reset_rx_datapath_0] [get_bd_pins xxv_ethernet_0/gtwiz_reset_tx_datapath_0] [get_bd_pins xxv_ethernet_0/qpllreset_in_0] [get_bd_pins xxv_ethernet_0/rx_reset_0] [get_bd_pins xxv_ethernet_0/tx_reset_0] [get_bd_pins xxv_ethernet_0/gtwiz_reset_rx_datapath_1] [get_bd_pins xxv_ethernet_0/gtwiz_reset_tx_datapath_1] [get_bd_pins xxv_ethernet_0/rx_reset_1] [get_bd_pins xxv_ethernet_0/tx_reset_1]
+  connect_bd_net -net xlconstant_0_dout1 [get_bd_pins tx_preamble/dout] [get_bd_pins xxv_ethernet_0/tx_preamblein_0] [get_bd_pins xxv_ethernet_0/tx_preamblein_1]
+  connect_bd_net -net xlconstant_1_dout [get_bd_pins gt_clk_select/dout] [get_bd_pins xxv_ethernet_0/rxoutclksel_in_0] [get_bd_pins xxv_ethernet_0/txoutclksel_in_0] [get_bd_pins xxv_ethernet_0/rxoutclksel_in_1] [get_bd_pins xxv_ethernet_0/txoutclksel_in_1]
+  connect_bd_net -net xlconstant_2_dout [get_bd_pins control_input_disable/dout] [get_bd_pins xxv_ethernet_0/ctl_tx_send_idle_0] [get_bd_pins xxv_ethernet_0/ctl_tx_send_lfi_0] [get_bd_pins xxv_ethernet_0/ctl_tx_send_rfi_0] [get_bd_pins xxv_ethernet_0/ctl_tx_send_idle_1] [get_bd_pins xxv_ethernet_0/ctl_tx_send_lfi_1] [get_bd_pins xxv_ethernet_0/ctl_tx_send_rfi_1]
+  connect_bd_net -net zynq_ultra_ps_e_0_pl_clk0 [get_bd_pins adc_to_udp_stream_A/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_B/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_C/s00_axi_aclk] [get_bd_pins adc_to_udp_stream_D/s00_axi_aclk] [get_bd_pins clk_wiz_0/clk_in1] [get_bd_pins pps_sync_ctrl_0/s00_axi_aclk] [get_bd_pins pps_sync_ctrl_0/timing_clk] [get_bd_pins ps8_0_axi_periph/ACLK] [get_bd_pins ps8_0_axi_periph/M00_ACLK] [get_bd_pins ps8_0_axi_periph/M01_ACLK] [get_bd_pins ps8_0_axi_periph/M02_ACLK] [get_bd_pins ps8_0_axi_periph/M03_ACLK] [get_bd_pins ps8_0_axi_periph/M04_ACLK] [get_bd_pins ps8_0_axi_periph/M05_ACLK] [get_bd_pins ps8_0_axi_periph/M06_ACLK] [get_bd_pins ps8_0_axi_periph/M07_ACLK] [get_bd_pins ps8_0_axi_periph/M08_ACLK] [get_bd_pins ps8_0_axi_periph/M09_ACLK] [get_bd_pins ps8_0_axi_periph/M10_ACLK] [get_bd_pins ps8_0_axi_periph/M11_ACLK] [get_bd_pins axi_gpio_decim/s_axi_aclk] [get_bd_pins decim4_A/ctrl_clk] [get_bd_pins decim4_B/ctrl_clk] [get_bd_pins decim4_C/ctrl_clk] [get_bd_pins decim4_D/ctrl_clk] [get_bd_pins interp4_A/ctrl_clk] [get_bd_pins interp4_B/ctrl_clk] [get_bd_pins xxv_ethernet_0/s_axi_aclk_1] [get_bd_pins ps8_0_axi_periph/S00_ACLK] [get_bd_pins rfdc/s_axi_aclk] [get_bd_pins rst_ps8_0_96M/slowest_sync_clk] [get_bd_pins xxv_ethernet_0/dclk] [get_bd_pins xxv_ethernet_0/s_axi_aclk_0] [get_bd_pins zynq_ultra_ps_e_0/maxihpm0_fpd_aclk] [get_bd_pins zynq_ultra_ps_e_0/saxihp2_fpd_aclk] [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins function_gen_to_dac_A/s00_axi_aclk] [get_bd_pins function_gen_to_dac_B/s00_axi_aclk] [get_bd_pins arp_icmp_handler_0/s00_axi_aclk]
   connect_bd_net -net zynq_ultra_ps_e_0_pl_resetn0 [get_bd_pins eth_tx_clk_reset/ext_reset_in] [get_bd_pins proc_sys_reset_0/ext_reset_in] [get_bd_pins proc_sys_reset_1/ext_reset_in] [get_bd_pins proc_sys_reset_2/ext_reset_in] [get_bd_pins rst_307M2/ext_reset_in] [get_bd_pins rst_ps8_0_96M/ext_reset_in] [get_bd_pins zynq_ultra_ps_e_0/pl_resetn0]
 
   ##################################################################
@@ -2293,6 +2439,27 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   assign_bd_address -offset 0xA0000000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs function_gen_to_dac_B/S00_AXI/reg0] -force
   assign_bd_address -offset 0xA0050000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs function_gen_to_dac_A/S00_AXI/reg0] -force
 
+  # PPS synchronization controller address assignment
+  assign_bd_address -offset 0xA0070000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs pps_sync_ctrl_0/S00_AXI/reg0] -force
+  assign_bd_address -offset 0xA0060000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs arp_icmp_handler_0/S00_AXI/reg0] -force
+
+  # Decimator mode and status (axi_gpio_decim; see the cell comment above)
+  connect_bd_net -net axi_gpio_decim_gpio_io_o [get_bd_pins axi_gpio_decim/gpio_io_o] [get_bd_pins decim_mode_bit/Din] [get_bd_pins decim_sat_clear_bit/Din]
+  connect_bd_net -net decim_mode_filtered [get_bd_pins decim_mode_bit/Dout] [get_bd_pins decim4_A/mode_filtered] [get_bd_pins decim4_B/mode_filtered] [get_bd_pins decim4_C/mode_filtered] [get_bd_pins decim4_D/mode_filtered]
+  connect_bd_net -net decim_sat_clear [get_bd_pins decim_sat_clear_bit/Dout] [get_bd_pins decim4_A/sat_clear] [get_bd_pins decim4_B/sat_clear] [get_bd_pins decim4_C/sat_clear] [get_bd_pins decim4_D/sat_clear] [get_bd_pins interp4_A/sat_clear] [get_bd_pins interp4_B/sat_clear]
+  connect_bd_net -net decim4_A_mode_status [get_bd_pins decim4_A/mode_status] [get_bd_pins decim_status/In0]
+  connect_bd_net -net decim4_B_mode_status [get_bd_pins decim4_B/mode_status] [get_bd_pins decim_status/In1]
+  connect_bd_net -net decim4_C_mode_status [get_bd_pins decim4_C/mode_status] [get_bd_pins decim_status/In2]
+  connect_bd_net -net decim4_D_mode_status [get_bd_pins decim4_D/mode_status] [get_bd_pins decim_status/In3]
+  connect_bd_net -net decim4_A_sat_status [get_bd_pins decim4_A/sat_status] [get_bd_pins decim_status/In4]
+  connect_bd_net -net decim4_B_sat_status [get_bd_pins decim4_B/sat_status] [get_bd_pins decim_status/In5]
+  connect_bd_net -net decim4_C_sat_status [get_bd_pins decim4_C/sat_status] [get_bd_pins decim_status/In6]
+  connect_bd_net -net decim4_D_sat_status [get_bd_pins decim4_D/sat_status] [get_bd_pins decim_status/In7]
+  connect_bd_net -net interp4_A_sat_status [get_bd_pins interp4_A/sat_status] [get_bd_pins decim_status/In8]
+  connect_bd_net -net interp4_B_sat_status [get_bd_pins interp4_B/sat_status] [get_bd_pins decim_status/In9]
+  connect_bd_net -net decim_status_dout [get_bd_pins decim_status/dout] [get_bd_pins axi_gpio_decim/gpio2_io_i]
+  assign_bd_address -offset 0xA00E0000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs axi_gpio_decim/S_AXI/Reg] -force
+
   # RF Data Converter Address Assignment
   # RFDC gets 256KB address space for configuration registers
   assign_bd_address -offset 0xA0080000 -range 0x00040000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs rfdc/s_axi/Reg] -force
@@ -2300,6 +2467,7 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   # 10GbE Ethernet MAC Address Assignment
   # Ethernet MAC gets 64KB address space for control registers
   assign_bd_address -offset 0xA0010000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs xxv_ethernet_0/s_axi_0/Reg] -force
+  assign_bd_address -offset 0xA00D0000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs xxv_ethernet_0/s_axi_1/Reg] -force
 
   # Exclude Address Segments
   # No address segments need to be excluded in this design
